@@ -31,6 +31,12 @@ interface NutModule {
   Point?: NutPointCtor
 }
 
+/**
+ * En Windows, nut-js pasa la cantidad tal cual a SendInput (`mouseData`), cuya unidad
+ * es 1/120 de paso de rueda (WHEEL_DELTA). Sin este factor, 3 pasos desplazan ~2 px.
+ */
+const WHEEL_STEP_UNITS = process.platform === 'win32' ? 120 : 1
+
 function enumValue(source: Record<string, number | string>, name: string): number | undefined {
   const value = source[name]
   return typeof value === 'number' ? value : undefined
@@ -69,10 +75,10 @@ export function createNutBackend(): InputBackend {
     },
 
     async scroll(dx, dy) {
-      if (dy > 0) await mouse.scrollDown(dy)
-      else if (dy < 0) await mouse.scrollUp(-dy)
-      if (dx > 0) await mouse.scrollRight(dx)
-      else if (dx < 0) await mouse.scrollLeft(-dx)
+      if (dy > 0) await mouse.scrollDown(dy * WHEEL_STEP_UNITS)
+      else if (dy < 0) await mouse.scrollUp(-dy * WHEEL_STEP_UNITS)
+      if (dx > 0) await mouse.scrollRight(dx * WHEEL_STEP_UNITS)
+      else if (dx < 0) await mouse.scrollLeft(-dx * WHEEL_STEP_UNITS)
     },
 
     async keyToggle(code, down) {
