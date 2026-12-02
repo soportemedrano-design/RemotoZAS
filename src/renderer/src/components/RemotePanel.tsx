@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { ArrowRight, Clock, Loader2, MonitorUp, X } from 'lucide-react'
+import { ArrowRight, Clock, KeyRound, Loader2, MonitorUp, X } from 'lucide-react'
 import { formatPeerId, isValidPeerId, normalizePeerId } from '@shared/signaling'
 import { loadRecent, pushRecent, removeRecent } from '../lib/recent'
 
@@ -7,7 +7,8 @@ interface RemotePanelProps {
   online: boolean
   /** Solicitud en curso hacia este ID (o null). */
   requestingId: string | null
-  onConnect: (id: string) => boolean
+  /** Con contraseña se solicita acceso desatendido. */
+  onConnect: (id: string, password?: string) => boolean
   onCancel: () => void
 }
 
@@ -20,13 +21,19 @@ function formatPartial(input: string): string {
 export function RemotePanel({ online, requestingId, onConnect, onCancel }: RemotePanelProps) {
   const [value, setValue] = useState('')
   const [recent, setRecent] = useState<string[]>(() => loadRecent())
+  const [showPassword, setShowPassword] = useState(false)
+  const [password, setPassword] = useState('')
 
   const normalized = normalizePeerId(value)
   const valid = isValidPeerId(normalized)
   const busy = requestingId !== null
 
   const connectTo = (id: string): void => {
-    if (onConnect(id)) setRecent(pushRecent(id))
+    const pw = showPassword && password.length > 0 ? password : undefined
+    if (onConnect(id, pw)) {
+      setRecent(pushRecent(id))
+      setPassword('')
+    }
   }
 
   const submit = (e: FormEvent): void => {
@@ -69,10 +76,34 @@ export function RemotePanel({ online, requestingId, onConnect, onCancel }: Remot
             </button>
           )}
         </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => setShowPassword((v) => !v)}
+            className={`flex items-center gap-1.5 text-xs ${showPassword ? 'text-brand-400' : 'text-slate-500 hover:text-slate-300'}`}
+          >
+            <KeyRound size={12} />
+            Acceso desatendido (con contraseña)
+          </button>
+        </div>
+        {showPassword && (
+          <input
+            id="remote-password"
+            type="password"
+            autoComplete="off"
+            placeholder="Contraseña del equipo remoto"
+            value={password}
+            disabled={busy}
+            maxLength={128}
+            onChange={(e) => setPassword(e.target.value)}
+            className="rounded-md border border-panel-600 bg-panel-900 px-4 py-2 text-white outline-none placeholder:text-slate-600 focus:border-brand-500 disabled:opacity-60"
+          />
+        )}
         {busy && (
           <div className="flex items-center gap-2 rounded-md bg-panel-700 px-3 py-2 text-sm text-slate-300">
             <Loader2 size={16} className="animate-spin text-brand-400" />
-            Esperando a que {formatPeerId(requestingId)} acepte la conexión…
+            {password || showPassword ? `Conectando con ${formatPeerId(requestingId)}…` : `Esperando a que ${formatPeerId(requestingId)} acepte la conexión…`}
           </div>
         )}
         {!online && !busy && (

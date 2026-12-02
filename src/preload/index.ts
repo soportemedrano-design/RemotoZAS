@@ -44,7 +44,26 @@ const api: RemotozasApi = {
     requestAttention: () => ipcRenderer.send(IPC.windowRequestAttention)
   },
   clipboard: {
-    writeText: (text: string) => ipcRenderer.invoke(IPC.clipboardWriteText, text)
+    writeText: (text: string) => ipcRenderer.invoke(IPC.clipboardWriteText, text),
+    readText: () => ipcRenderer.invoke(IPC.clipboardReadText),
+    setWatching: (enabled: boolean) => ipcRenderer.invoke(IPC.clipboardSetWatching, enabled),
+    onChange: (callback: (text: string) => void) =>
+      subscribe<[string]>(IPC.clipboardChanged, (text) => {
+        if (typeof text === 'string') callback(text)
+      })
+  },
+  unattended: {
+    getStatus: () => ipcRenderer.invoke(IPC.unattendedGetStatus),
+    configure: (config) => ipcRenderer.invoke(IPC.unattendedConfigure, config),
+    verify: (peerId: string, password: string) => ipcRenderer.invoke(IPC.unattendedVerify, peerId, password)
+  },
+  files: {
+    begin: (name: string, size: number) => ipcRenderer.invoke(IPC.filesBegin, name, size),
+    chunk: (transferId: string, data: ArrayBuffer) => ipcRenderer.send(IPC.filesChunk, transferId, data),
+    end: (transferId: string) => ipcRenderer.invoke(IPC.filesEnd, transferId),
+    cancel: (transferId: string) => ipcRenderer.invoke(IPC.filesCancel, transferId),
+    showInFolder: (path: string) => ipcRenderer.invoke(IPC.filesShowInFolder, path),
+    getDownloadDir: () => ipcRenderer.invoke(IPC.filesGetDownloadDir)
   }
 }
 

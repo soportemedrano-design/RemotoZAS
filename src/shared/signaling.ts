@@ -20,9 +20,11 @@ export type SignalPayload =
   | { kind: 'answer'; sdp: string }
   | { kind: 'ice'; candidate: IceCandidatePayload }
 
+export type AccessMode = 'attended' | 'unattended'
+
 export type ClientMessage =
   | { type: 'register'; id: string; name?: string }
-  | { type: 'connect-request'; targetId: string }
+  | { type: 'connect-request'; targetId: string; mode?: AccessMode }
   | { type: 'connect-response'; sessionId: string; accepted: boolean }
   | { type: 'signal'; sessionId: string; payload: SignalPayload }
   | { type: 'hangup'; sessionId: string }
@@ -48,7 +50,7 @@ export type ServerMessage =
   | { type: 'registered'; id: string }
   | { type: 'error'; code: ErrorCode; message: string; requestType?: ClientMessageType }
   | { type: 'request-sent'; sessionId: string; targetId: string }
-  | { type: 'incoming-request'; sessionId: string; fromId: string; fromName?: string }
+  | { type: 'incoming-request'; sessionId: string; fromId: string; fromName?: string; mode: AccessMode }
   | { type: 'request-accepted'; sessionId: string; peerId: string }
   | { type: 'request-rejected'; sessionId: string; peerId: string; reason: RejectReason }
   | { type: 'session-started'; sessionId: string; peerId: string }

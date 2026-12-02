@@ -1,17 +1,21 @@
-import { Eye, Loader2, MousePointer2, MousePointerBan, PhoneOff, ShieldAlert } from 'lucide-react'
+import { useRef } from 'react'
+import { Eye, KeyRound, Loader2, MousePointer2, MousePointerBan, Paperclip, PhoneOff, ShieldAlert } from 'lucide-react'
 import { EMERGENCY_SHORTCUT_LABEL } from '@shared/ipc'
 import { formatPeerId } from '@shared/signaling'
-import type { SessionState } from '../hooks/useWebRTC'
+import type { WebRTCApi } from '../hooks/useWebRTC'
+import { TransfersPanel } from './TransfersPanel'
 
 interface HostSessionPanelProps {
-  session: SessionState
-  onToggleControl: (allowed: boolean) => void
-  onHangup: () => void
+  rtc: WebRTCApi
 }
 
 /** Se muestra en el equipo que comparte su pantalla mientras dura la sesión. */
-export function HostSessionPanel({ session, onToggleControl, onHangup }: HostSessionPanelProps) {
-  const connected = session.phase === 'connected'
+export function HostSessionPanel({ rtc }: HostSessionPanelProps) {
+  const session = rtc.state
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const onToggleControl = (allowed: boolean): void => void rtc.setHostControlAllowed(allowed)
+  const onHangup = rtc.hangup
+  const connected = session.phase === 'connected' && !session.awaitingAuth
   const peer = session.peerId ? formatPeerId(session.peerId) : '—'
 
   return (
@@ -22,7 +26,15 @@ export function HostSessionPanel({ session, onToggleControl, onHangup }: HostSes
       </div>
 
       <div>
-        <div className="font-mono text-3xl font-semibold tracking-wider">{peer}</div>
+        <div className="flex items-center gap-3">
+          <div className="font-mono text-3xl font-semibold tracking-wider">{peer}</div>
+          {session.mode === 'unattended' && (
+            <span className="flex items-center gap-1 rounded bg-panel-600 px-2 py-0.5 text-xs text-slate-200" data-unattended-badge>
+              <KeyRound size={12} />
+              Acceso desatendido
+            </span>
+          )}
+        </div>
         {session.peerName && <div className="text-sm text-slate-400">{session.peerName}</div>}
         <div className="mt-2 flex items-center gap-2 text-sm">
           {connected ? (
@@ -33,7 +45,9 @@ export function HostSessionPanel({ session, onToggleControl, onHangup }: HostSes
           ) : (
             <>
               <Loader2 size={14} className="animate-spin text-amber-300" />
-              <span className="text-amber-200">Estableciendo conexión…</span>
+              <span className="text-amber-200">
+                {session.awaitingAuth ? 'Verificando la contraseña de acceso desatendido…' : 'Estableciendo conexión…'}
+              </span>
             </>
           )}
         </div>
@@ -79,6 +93,31 @@ export function HostSessionPanel({ session, onToggleControl, onHangup }: HostSes
           </span>
         </div>
       )}
+
+      <div className="flex flex-col gap-2">
+        <button
+          type="button"
+          disabled={!connected}
+          onClick={() => fileInputRef.current?.click()}
+          className="btn-ghost justify-start"
+          title="Enviar archivos al equipo que te está viendo"
+        >
+          <Paperclip size={16} />
+          Enviar archivos
+        </button>
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          hidden
+          data-send-files
+          onChange={(e) => {
+            if (e.target.files && e.target.files.length > 0) rtc.sendFiles([...e.target.files])
+            e.target.value = ''
+          }}
+        />
+        <TransfersPanel transfers={session.transfers} onCancel={rtc.cancelTransfer} onClear={rtc.clearTransfers} className="w-full" />
+      </div>
 
       <button type="button" onClick={onHangup} className="btn mt-auto bg-red-600 text-white hover:bg-red-500">
         <PhoneOff size={16} />

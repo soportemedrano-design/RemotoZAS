@@ -6,6 +6,7 @@ import {
   isValidPeerId,
   normalizePeerId,
   parseClientMessage,
+  type AccessMode,
   type ClientMessage,
   type ClientMessageType,
   type ErrorCode,
@@ -77,6 +78,7 @@ interface Session {
   /** Cliente que comparte su pantalla (B). */
   host: Client
   state: 'pending' | 'active'
+  mode: AccessMode
   timeout: NodeJS.Timeout | null
 }
 
@@ -198,6 +200,7 @@ export async function startSignalingServer(options: SignalingServerOptions = {})
       requester: client,
       host: target,
       state: 'pending',
+      mode: msg.mode ?? 'attended',
       timeout: null
     }
     session.timeout = setTimeout(() => {
@@ -222,12 +225,13 @@ export async function startSignalingServer(options: SignalingServerOptions = {})
     client.sessionId = session.id
     target.sessionId = session.id
 
-    log.info(`Solicitud ${client.id} → ${targetId} (sesión ${session.id})`)
+    log.info(`Solicitud ${client.id} → ${targetId} (sesión ${session.id}, ${session.mode})`)
     send(client, { type: 'request-sent', sessionId: session.id, targetId })
     const incoming: Extract<ServerMessage, { type: 'incoming-request' }> = {
       type: 'incoming-request',
       sessionId: session.id,
-      fromId: client.id
+      fromId: client.id,
+      mode: session.mode
     }
     if (client.name) incoming.fromName = client.name
     send(target, incoming)

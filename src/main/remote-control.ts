@@ -49,7 +49,8 @@ export class RemoteControlService {
   ) {}
 
   capabilities(): InputCapabilities {
-    const caps: InputCapabilities = { available: this.input.available, backend: this.input.backend }
+    // Ctrl+Alt+Supr real necesita SendSAS desde un servicio SYSTEM, que esta versión no instala.
+    const caps: InputCapabilities = { available: this.input.available, backend: this.input.backend, sas: false }
     if (this.input.reason) caps.reason = this.input.reason
     return caps
   }
@@ -184,6 +185,19 @@ export class RemoteControlService {
         if (!supported) break
         if (event.down) this.pressedKeys.add(event.code)
         else this.pressedKeys.delete(event.code)
+        break
+      }
+      case 'combo': {
+        const pressed: string[] = []
+        try {
+          for (const code of event.codes) {
+            if (await this.input.keyToggle(code, true)) pressed.push(code)
+          }
+        } finally {
+          for (const code of pressed.reverse()) {
+            await this.input.keyToggle(code, false)
+          }
+        }
         break
       }
       case 'release-all': {

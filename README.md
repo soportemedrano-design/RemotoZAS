@@ -75,9 +75,36 @@ npm run dev:b
 1. Las dos ventanas deben mostrar **"Listo para conectar"** con el indicador en verde.
 2. Copia el ID de la ventana **B** (botón junto al número).
 3. En la ventana **A**, pégalo en *Puesto de trabajo remoto* y pulsa **Conectar**.
-4. En **B** aparece el aviso *Solicitud de conexión entrante*. Marca o desmarca *Permitir control de ratón y teclado* y pulsa **Aceptar**.
-5. **A** muestra el escritorio de B a pantalla completa, con la barra superior flotante: *Control activo / Solo ver*, *Pantalla completa* y *Desconectar*.
-6. **B** muestra el panel *Sesión entrante activa*. Desde ahí puede quitar el control o finalizar la sesión.
+4. En **B** aparece el aviso *Solicitud de conexión entrante*. Marca o desmarca *Permitir control, portapapeles y envío de archivos* y pulsa **Aceptar**.
+5. **A** muestra el escritorio de B a pantalla completa, con la barra superior flotante (ver la tabla siguiente).
+6. **B** muestra el panel *Sesión entrante activa*. Desde ahí puede quitar el control, enviar archivos o finalizar la sesión.
+
+| Barra de la sesión (visor) | Qué hace |
+|---|---|
+| Estadísticas | fps, tasa de bits, latencia y tipo de conexión (LAN, directa o vía TURN) |
+| *Control activo / Solo ver* | Activa o pausa el envío de ratón y teclado |
+| **Pantalla** | Cambia el monitor remoto que se transmite, en plena sesión y sin reconectar |
+| **Calidad** | *Equilibrado* (30 fps), *Mejor calidad* (texto nítido), *Más fluido* (60 fps, resolución reducida), *Ahorro de datos* (15 fps, media resolución, 1 Mbps) |
+| **Teclas** | Ctrl + Mayús + Esc, Alt + Tab, Alt + F4, Win, Win + D/E/R, Impr Pant. *Ctrl + Alt + Supr* aparece desactivado (ver más abajo) |
+| Portapapeles | Texto copiado en un equipo disponible en el otro (en ambos sentidos) |
+| Clip / arrastrar | Envía archivos al equipo remoto; también se pueden **arrastrar sobre el vídeo** |
+
+### Acceso desatendido (con contraseña)
+
+1. En el equipo que se va a controlar: **Ajustes → Acceso desatendido**. Activa la casilla, escribe una contraseña (mínimo 8 caracteres) dos veces y pulsa **Guardar**. La casilla *Permitir control, portapapeles y archivos* decide qué puede hacer quien entre.
+2. En el otro equipo: escribe el ID, pulsa *Acceso desatendido (con contraseña)*, escribe la contraseña y pulsa **Conectar**. La sesión empieza sin que nadie tenga que aceptar.
+
+- La contraseña se guarda como hash **scrypt** con sal en `config.json`; nunca se guarda ni se transmite en claro fuera del canal cifrado de la sesión.
+- Se admite **un intento por conexión**. Tras **5 fallos en 10 minutos**, el acceso desatendido se bloquea 10 minutos.
+- Si el equipo remoto no tiene el acceso desatendido activado, se le muestra el aviso normal de aceptación.
+- Funciona mientras **RemotoZAS esté abierto y haya una sesión de Windows iniciada** (sin la pantalla de inicio de sesión ni la de bloqueo, que necesitan un servicio de Windows; ver *Limitaciones*).
+
+### Archivos y portapapeles
+
+- Los archivos recibidos se guardan en `Descargas\RemotoZAS` (configurable con `REMOTOZAS_DOWNLOAD_DIR`). Nunca se sobrescribe: si el nombre existe se añade ` (1)`, ` (2)`… El panel *Transferencias* muestra el progreso y permite cancelar o abrir la carpeta.
+- Límite de 4 GiB por archivo; los envíos de cada lado van de uno en uno por un DataChannel propio, con control de flujo.
+- El host **solo acepta archivos y portapapeles** del visor si tiene permitido el control. El visor siempre puede recibir archivos del host.
+- El portapapeles compartido es solo de **texto** (hasta 1 MB) y se activa o desactiva desde la barra.
 
 > ⚠️ **Al probar en un solo PC con el control activado**, la ventana A controla el ratón y el teclado reales del mismo equipo que estás usando. Para probar solo el vídeo, arranca con el control desactivado:
 >
@@ -136,6 +163,7 @@ Para conectar equipos **a través de Internet** se usan los servidores STUN púb
 | `REMOTOZAS_SIGNALING_URL` | app | URL `ws://` o `wss://` del servidor (por defecto `ws://localhost:8080`) |
 | `REMOTOZAS_INPUT_BACKEND` | app | `nut-js`, `robotjs` o `none` (fuerza el motor de control) |
 | `REMOTOZAS_CAPTURER` | app (Windows) | `wgc` reactiva Windows Graphics Capture (ver más abajo) |
+| `REMOTOZAS_DOWNLOAD_DIR` | app | Carpeta donde se guardan los archivos recibidos (por defecto `Descargas\RemotoZAS`) |
 | `PORT` / `HOST` | servidor | Puerto (8080) e interfaz (`0.0.0.0`) de escucha |
 | `REQUEST_TIMEOUT_MS` | servidor | Caducidad de una solicitud sin respuesta (30000) |
 
@@ -167,8 +195,13 @@ El script levanta un servidor de señalización en un puerto libre y dos instanc
 2. que A solicita la conexión y en B aparece el aviso de aceptación;
 3. que, al aceptar, A recibe el escritorio de B por WebRTC (vídeo con resolución real);
 4. que B muestra la sesión activa y ambos lados indican "solo visualización";
-5. que, al desconectar desde A, ambos vuelven al inicio y el servidor no conserva sesiones abiertas;
-6. que un rechazo de B se notifica a A.
+5. que A muestra estadísticas (fps, Mbps, latencia);
+6. que el cambio de monitor vuelve a capturar la pantalla sin renegociar;
+7. que los perfiles de calidad se aplican en vivo (1920 px → 960 px con *Ahorro de datos* → 1920 px);
+8. que un archivo enviado de B a A llega idéntico byte a byte;
+9. que, al desconectar desde A, ambos vuelven al inicio y el servidor no conserva sesiones abiertas;
+10. que un rechazo de B se notifica a A;
+11. que, con acceso desatendido, una contraseña incorrecta se rechaza y la correcta abre la sesión sin aviso en B.
 
 | Aspecto | Comportamiento |
 |---|---|
@@ -177,7 +210,7 @@ El script levanta un servidor de señalización en un puerto libre y dos instanc
 | Si falla | Termina con código 1 y muestra el paso que falló, la consola de cada ventana y los logs del servidor y de las dos instancias |
 | Requisitos | Node ≥ 22, dependencias instaladas y un **escritorio gráfico** (captura la pantalla real; no funciona en un CI sin pantalla) |
 
-No cubre el control real de ratón y teclado. Esa parte hay que probarla a mano entre dos equipos.
+No cubre el control real de ratón y teclado, las teclas especiales, el portapapeles (en un mismo PC ambos lados comparten portapapeles) ni el envío de archivos de A a B (requiere control permitido). Esas partes hay que probarlas a mano entre dos equipos.
 
 ---
 
@@ -191,10 +224,13 @@ RemotoZAS/
 │   ├── src/signaling-server.ts  Registro de IDs, solicitudes, retransmisión de SDP/ICE, heartbeat, /health
 │   └── test/signaling.test.ts
 ├── src/
-│   ├── shared/                  Contratos comunes: señalización, IPC y eventos de entrada
+│   ├── shared/                  Contratos comunes: señalización, IPC, entrada, canal de control y archivos
 │   ├── main/                    Proceso principal de Electron
 │   │   ├── index.ts             Perfiles, permisos, atajo de emergencia, arranque
-│   │   ├── config-store.ts      ID de 9 dígitos persistente (config.json)
+│   │   ├── config-store.ts      ID de 9 dígitos y ajustes persistentes (config.json)
+│   │   ├── unattended.ts        Acceso desatendido: hash scrypt, verificación y bloqueo por fallos
+│   │   ├── clipboard-watch.ts   Vigila el portapapeles local durante la sesión (sin eco)
+│   │   ├── file-receiver.ts     Guarda los archivos recibidos (nombres seguros, sin sobrescribir)
 │   │   ├── screen-capture.ts    desktopCapturer + setDisplayMediaRequestHandler
 │   │   ├── remote-control.ts    Ejecuta los eventos recibidos (cola, coordenadas, soltar teclas)
 │   │   ├── input/               Motores nut-js / robotjs / ninguno
@@ -204,7 +240,7 @@ RemotoZAS/
 │   └── renderer/src/            React
 │       ├── hooks/useWebRTC.ts   Máquina de estados de la sesión (visor y host)
 │       ├── hooks/useSignaling.ts
-│       ├── lib/                 Cliente WebSocket, captura de entrada, config. RTC
+│       ├── lib/                 Cliente WebSocket, captura de entrada, config. RTC, transferencias, estadísticas
 │       └── components/          Paneles, aviso de solicitud entrante, vista de sesión, ajustes
 └── electron.vite.config.ts
 ```
@@ -215,27 +251,42 @@ RemotoZAS/
 A (visor)               Servidor                     B (host)
   │ register ─────────────▶│◀───────────────── register │
   │ connect-request(B) ───▶│── incoming-request ───────▶│  aviso Aceptar/Rechazar
-  │                        │◀─ connect-response(✓) ─────│  host.setSession() → getDisplayMedia()
+  │   (mode: attended |    │                            │  (desatendido: acepta sin aviso)
+  │    unattended)         │◀─ connect-response(✓) ─────│
   │◀── request-accepted ───│── session-started ────────▶│
-  │◀──────────── offer (SDP) ◀─────────────────────────│  el host crea la oferta (pista de vídeo)
+  │◀──────────── offer (SDP) ◀─────────────────────────│  transceptor de vídeo aún sin pista
   │── answer (SDP) ─────────────────────────────────────▶│
   │◀──────────────────── ICE ⇄ ICE ─────────────────────▶│
+  │══ "input": auth {contraseña} (solo desatendido) ════▶│  main verifica (scrypt) → auth-result
+  │                                                      │  host.setSession() → getDisplayMedia() → replaceTrack
   │═══════ vídeo P2P (WebRTC) ═══════════════════════════│
-  │═══════ DataChannel "input": ratón/teclado ══════════▶│  → IPC → main → nut-js
-  │◀══════ control-state (permitido/disponible) ═════════│
+  │═══════ "input": ratón/teclado/combos, select-screen, quality, clipboard ═▶│
+  │◀══════ control-state, screens, quality-applied, clipboard ═══════════════│
+  │◀══════ "files": file-start / trozos binarios / file-end ⇄ file-saved ═══▶│
 ```
+
+- **Monitor y calidad sin renegociar**: el host crea la oferta con un transceptor de vídeo vacío y pone la pantalla con `replaceTrack`. Cambiar de monitor es volver a capturar y sustituir la pista; la calidad se aplica con `RTCRtpSender.setParameters` (tasa de bits, fps, escala) y `contentHint`.
 
 - **Coordenadas**: el visor envía posiciones relativas (0..1) dentro de la imagen, sin contar las bandas negras. El host las convierte a píxeles reales del monitor capturado, teniendo en cuenta el escalado de pantalla.
 - **Teclas**: se envía `KeyboardEvent.code` (la tecla física), así que el carácter final lo decide la distribución de teclado del host.
 
 ### Seguridad
 
-- Ninguna conexión empieza sin que el usuario del host la **acepte** expresamente. Las solicitudes caducan a los 30 s.
+- Ninguna conexión empieza sin que el usuario del host la **acepte** expresamente o sin la **contraseña de acceso desatendido**, si el host la ha activado. Las solicitudes caducan a los 30 s y la contraseña debe llegar en 20 s.
+- En una sesión desatendida el host no captura la pantalla ni acepta entrada, archivos o portapapeles hasta validar la contraseña.
 - El proceso main **solo entrega la pantalla** mientras haya una sesión aceptada, y **solo inyecta entrada** si el host permite el control.
 - El servidor valida cada mensaje, limita su tamaño y solo retransmite SDP/ICE entre los dos participantes de una sesión aceptada.
 - Renderer aislado (`sandbox`, `contextIsolation`, sin `nodeIntegration`, CSP estricta). El preload expone solo funciones concretas y el main valida el origen y los datos de cada mensaje IPC.
 - Al terminar una sesión o retirar el control se sueltan todas las teclas y botones que hubieran quedado pulsados. El atajo **Ctrl + Alt + Mayús + X** retira el control al instante.
 - El vídeo y los datos van cifrados de extremo a extremo (DTLS-SRTP / SCTP-DTLS). Para producción, usa `wss://` en la señalización.
+
+---
+
+## Limitaciones conocidas (sin servicio de Windows)
+
+- **Ctrl + Alt + Supr** no se puede simular desde una aplicación normal: Windows solo lo acepta de un servicio con privilegios de sistema (`SendSAS`). Por eso aparece desactivado en el menú *Teclas*, con el aviso correspondiente.
+- Por el mismo motivo, RemotoZAS **no ve la pantalla de inicio de sesión, la de bloqueo ni los avisos de UAC** (escritorio seguro), y el acceso desatendido solo funciona con una sesión de usuario iniciada y la app abierta.
+- Ambas cosas se resolverán con el servicio de Windows previsto junto al instalador.
 
 ---
 

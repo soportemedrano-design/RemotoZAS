@@ -48,12 +48,7 @@ function MainApp({ data, onSaveSignalingUrl }: { data: BootstrapData; onSaveSign
   if (viewerInSession) {
     return (
       <>
-        <SessionView
-          session={state}
-          onHangup={rtc.hangup}
-          onToggleViewerControl={rtc.setViewerControlEnabled}
-          onInput={rtc.sendInput}
-        />
+        <SessionView rtc={rtc} />
         <Toasts notices={notices} onDismiss={dismiss} />
       </>
     )
@@ -72,11 +67,7 @@ function MainApp({ data, onSaveSignalingUrl }: { data: BootstrapData; onSaveSign
           signalingUrl={signalingUrl}
         />
         {hostInSession ? (
-          <HostSessionPanel
-            session={state}
-            onToggleControl={(allowed) => void rtc.setHostControlAllowed(allowed)}
-            onHangup={rtc.hangup}
-          />
+          <HostSessionPanel rtc={rtc} />
         ) : (
           <RemotePanel
             online={snapshot.status === 'online'}
@@ -94,6 +85,7 @@ function MainApp({ data, onSaveSignalingUrl }: { data: BootstrapData; onSaveSign
           peerName={state.peerName}
           controlAvailable={capabilities.available}
           {...(capabilities.reason ? { controlUnavailableReason: capabilities.reason } : {})}
+          unattendedUnavailable={state.unattendedUnavailable}
           onAccept={(allow) => void rtc.accept(allow)}
           onReject={rtc.reject}
         />

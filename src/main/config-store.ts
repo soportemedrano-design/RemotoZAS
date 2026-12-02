@@ -4,12 +4,34 @@ import { dirname, join } from 'node:path'
 import { isValidPeerId } from '@shared/signaling'
 import { log } from './logger'
 
+export interface UnattendedSettings {
+  enabled: boolean
+  allowControl: boolean
+  /** Hash scrypt de la contraseña ("scrypt$N$r$p$salt$hash", base64). Nunca sale del main. */
+  passwordHash: string | null
+}
+
 export interface AppConfig {
   /** ID de 9 dígitos de este puesto. */
   id: string
   deviceName: string
   /** URL de señalización elegida por el usuario (null = valor por defecto). */
   signalingUrl: string | null
+  unattended: UnattendedSettings
+}
+
+const DEFAULT_UNATTENDED: UnattendedSettings = { enabled: false, allowControl: true, passwordHash: null }
+
+function parseUnattended(value: unknown): UnattendedSettings {
+  if (typeof value !== 'object' || value === null) return { ...DEFAULT_UNATTENDED }
+  const v = value as Record<string, unknown>
+  const passwordHash = typeof v.passwordHash === 'string' && v.passwordHash.startsWith('scrypt$') ? v.passwordHash : null
+  return {
+    // Sin contraseña no puede estar activado.
+    enabled: v.enabled === true && passwordHash !== null,
+    allowControl: v.allowControl !== false,
+    passwordHash
+  }
 }
 
 const MAX_DEVICE_NAME = 64
@@ -59,12 +81,16 @@ export class ConfigStore {
     const data: AppConfig = {
       id: typeof raw.id === 'string' && isValidPeerId(raw.id) ? raw.id : generatePeerId(),
       deviceName: storedName ? storedName.slice(0, MAX_DEVICE_NAME) : defaults.deviceName.slice(0, MAX_DEVICE_NAME),
-      signalingUrl: isValidSignalingUrl(raw.signalingUrl) ? raw.signalingUrl : null
+      signalingUrl: isValidSignalingUrl(raw.signalingUrl) ? raw.signalingUrl : null,
+      unattended: parseUnattended(raw.unattended)
     }
 
     const store = new ConfigStore(file, data)
     const changed =
-      raw.id !== data.id || raw.deviceName !== data.deviceName || (raw.signalingUrl ?? null) !== data.signalingUrl
+      raw.id !== data.id ||
+      raw.deviceName !== data.deviceName ||
+      (raw.signalingUrl ?? null) !== data.signalingUrl ||
+      JSON.stringify(raw.unattended ?? null) !== JSON.stringify(data.unattended)
     if (changed) {
       if (raw.id !== data.id) log.info(`Nuevo ID de puesto generado: ${data.id}`)
       await store.save()

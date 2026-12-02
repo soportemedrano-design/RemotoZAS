@@ -1,21 +1,30 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import {
-  parseHostToViewerMessage,
-  parseRemoteInputEvent,
+  QUALITY_SETTINGS,
+  parseHostMessage,
+  parseViewerControl,
+  type AuthFailureReason,
   type HostToViewerMessage,
-  type RemoteInputEvent
-} from '@shared/input'
+  type QualityPreset,
+  type RemoteScreen,
+  type ViewerToHostControl
+} from '@shared/channel'
+import type { TransferInfo } from '@shared/files'
+import { isInputMessage, parseRemoteInputEvent, type RemoteInputEvent } from '@shared/input'
 import {
   ERROR_MESSAGES,
   formatPeerId,
   isValidPeerId,
   normalizePeerId,
+  type AccessMode,
   type HangupReason,
   type ServerMessage,
   type SignalPayload
 } from '@shared/signaling'
-import type { SignalingClient } from '../lib/signaling-client'
+import { FileTransferManager } from '../lib/file-transfer'
 import { CAPTURE_CONSTRAINTS, ICE_SERVERS, INPUT_CHANNEL_ID, INPUT_CHANNEL_LABEL } from '../lib/rtc-config'
+import { StatsSampler, type SessionStats } from '../lib/rtc-stats'
+import type { SignalingClient } from '../lib/signaling-client'
 
 export type SessionPhase = 'idle' | 'requesting' | 'incoming' | 'connecting' | 'connected'
 export type SessionRole = 'viewer' | 'host'
@@ -26,14 +35,30 @@ export interface SessionState {
   sessionId: string | null
   peerId: string | null
   peerName: string | null
+  /** Modo de acceso de la sesión. */
+  mode: AccessMode
+  /** Se pidió acceso desatendido pero el host no lo tiene activado (se muestra el aviso normal). */
+  unattendedUnavailable: boolean
+  /** Visor: esperando el resultado de la contraseña. Host: esperando la contraseña del visor. */
+  awaitingAuth: boolean
   /** Vídeo del escritorio remoto (solo visor). */
   remoteStream: MediaStream | null
   /** El usuario del host permite el control. */
   hostAllowsControl: boolean
   /** El host tiene motor de entrada nativo (nut-js/robotjs). */
   controlAvailable: boolean
+  /** El host puede generar Ctrl+Alt+Supr real. */
+  sasAvailable: boolean
   /** El visor ha activado el envío de ratón/teclado. */
   viewerControlEnabled: boolean
+  /** El visor ha activado el portapapeles compartido. */
+  clipboardSync: boolean
+  /** Pantallas del host y la que se está transmitiendo. */
+  screens: RemoteScreen[]
+  activeScreenId: string | null
+  quality: QualityPreset
+  transfers: TransferInfo[]
+  stats: SessionStats | null
   /** Estado ICE/DTLS de la conexión P2P. */
   connectionState: RTCPeerConnectionState | null
 }
@@ -47,10 +72,20 @@ const IDLE: SessionState = {
   sessionId: null,
   peerId: null,
   peerName: null,
+  mode: 'attended',
+  unattendedUnavailable: false,
+  awaitingAuth: false,
   remoteStream: null,
   hostAllowsControl: false,
   controlAvailable: false,
+  sasAvailable: false,
   viewerControlEnabled: true,
+  clipboardSync: true,
+  screens: [],
+  activeScreenId: null,
+  quality: 'balanced',
+  transfers: [],
+  stats: null,
   connectionState: null
 }
 
@@ -61,14 +96,29 @@ const HANGUP_TEXT: Record<HangupReason, string> = {
   timeout: 'La solicitud ha caducado sin respuesta.'
 }
 
+const AUTH_FAILURE_TEXT: Record<AuthFailureReason, string> = {
+  invalid: 'Contraseña incorrecta.',
+  locked: 'El equipo remoto ha bloqueado el acceso desatendido temporalmente por intentos fallidos.',
+  disabled: 'El equipo remoto no tiene activado el acceso desatendido.',
+  timeout: 'El equipo remoto no recibió la contraseña a tiempo.'
+}
+
+const FILES_CHANNEL_LABEL = 'files'
+const FILES_CHANNEL_ID = 1
+/** Tiempo que el host espera la contraseña de una sesión desatendida. */
+const AUTH_TIMEOUT_MS = 20_000
+const STATS_INTERVAL_MS = 1_000
+
 /**
  * Máquina de estados de una sesión remota (visor o host).
  *
  *  Visor (A): idle → requesting → connecting → connected
- *  Host  (B): idle → incoming → connecting → connected
+ *  Host  (B): idle → incoming → connecting → connected        (atendida: el usuario acepta)
+ *             idle → connecting (esperando contraseña) → connected  (desatendida)
  *
- * El host crea la oferta SDP (es quien añade la pista de vídeo) y el DataChannel
- * de entrada se negocia de antemano con id fijo en ambos extremos.
+ * El host crea la oferta SDP con un transceptor de vídeo "vacío" y solo pone la
+ * pantalla en él (`replaceTrack`) cuando la sesión está autorizada. Así el cambio
+ * de monitor y la calidad se aplican sin renegociar.
  */
 export class WebRTCSessionController {
   private state: SessionState = IDLE
@@ -77,12 +127,23 @@ export class WebRTCSessionController {
 
   private pc: RTCPeerConnection | null = null
   private channel: RTCDataChannel | null = null
-  private localStream: MediaStream | null = null
+  private files: FileTransferManager | null = null
+  private videoSender: RTCRtpSender | null = null
+  private captureTrack: MediaStreamTrack | null = null
   private pendingIce: RTCIceCandidateInit[] = []
   private signalChain: Promise<void> = Promise.resolve()
   /** El visor canceló antes de recibir `request-sent` (aún sin sessionId). */
   private cancelPending = false
-  private localControlAvailable = false
+  /** Visor: contraseña para el acceso desatendido (se envía al abrir el canal y se borra). */
+  private pendingPassword: string | null = null
+  /** Host: la sesión ya está autorizada (aceptada o contraseña válida). */
+  private authorized = false
+  private authAttempted = false
+  private authTimer: number | null = null
+  private statsTimer: number | null = null
+  private readonly statsSampler = new StatsSampler()
+  private clipboardWatching = false
+  private localCaps = { available: false, sas: false }
   private detachFns: Array<() => void> = []
 
   constructor(private readonly client: SignalingClient) {}
@@ -116,8 +177,9 @@ export class WebRTCSessionController {
       })
     )
     this.detachFns.push(window.remotozas.host.onControlRevoked(() => this.onControlRevoked()))
+    this.detachFns.push(window.remotozas.clipboard.onChange((text) => this.onLocalClipboard(text)))
     void window.remotozas.input.getCapabilities().then((caps) => {
-      this.localControlAvailable = caps.available
+      this.localCaps = { available: caps.available, sas: caps.sas }
     })
   }
 
@@ -130,6 +192,7 @@ export class WebRTCSessionController {
   private set(patch: Partial<SessionState>): void {
     this.state = { ...this.state, ...patch }
     for (const listener of this.listeners) listener()
+    this.syncClipboardWatching()
   }
 
   private notice(kind: NoticeKind, text: string): void {
@@ -140,8 +203,8 @@ export class WebRTCSessionController {
   // Acciones del usuario
   // ----------------------------------------------------------------------
 
-  /** Visor: solicita conectarse al puesto indicado. */
-  connect(rawId: string): boolean {
+  /** Visor: solicita conectarse. Con contraseña se pide acceso desatendido. */
+  connect(rawId: string, password?: string): boolean {
     const targetId = normalizePeerId(rawId)
     if (!isValidPeerId(targetId)) {
       this.notice('warning', 'Introduce un ID válido de 9 dígitos.')
@@ -155,30 +218,38 @@ export class WebRTCSessionController {
       this.notice('warning', ERROR_MESSAGES.SELF_CONNECT)
       return false
     }
-    if (!this.client.send({ type: 'connect-request', targetId })) {
+    const mode: AccessMode = password ? 'unattended' : 'attended'
+    if (!this.client.send({ type: 'connect-request', targetId, mode })) {
       this.notice('error', 'No hay conexión con el servidor de señalización.')
       return false
     }
     this.cancelPending = false
-    this.set({ ...IDLE, phase: 'requesting', role: 'viewer', peerId: targetId })
+    this.pendingPassword = password ?? null
+    this.set({ ...IDLE, phase: 'requesting', role: 'viewer', peerId: targetId, mode })
     return true
   }
 
-  /** Host: acepta la solicitud entrante. */
+  /** Host: acepta la solicitud entrante (sesión atendida). */
   async accept(allowControl: boolean): Promise<void> {
     const { phase, role, sessionId, peerId } = this.state
     if (phase !== 'incoming' || role !== 'host' || !sessionId || !peerId) return
 
-    const allow = allowControl && this.localControlAvailable
+    const allow = allowControl && this.localCaps.available
     // El main solo entregará la pantalla si la sesión está registrada antes de capturar.
     await window.remotozas.host.setSession({ sessionId, peerId, allowControl: allow })
 
     if (this.state.phase !== 'incoming' || this.state.sessionId !== sessionId) {
-      // La solicitud se canceló mientras tanto.
       await window.remotozas.host.setSession(null)
       return
     }
-    this.set({ phase: 'connecting', hostAllowsControl: allow, controlAvailable: this.localControlAvailable })
+    this.authorized = true
+    this.set({
+      phase: 'connecting',
+      mode: 'attended',
+      hostAllowsControl: allow,
+      controlAvailable: this.localCaps.available,
+      sasAvailable: this.localCaps.sas
+    })
     this.client.send({ type: 'connect-response', sessionId, accepted: true })
   }
 
@@ -206,9 +277,10 @@ export class WebRTCSessionController {
   /** Host: permite o bloquea el control remoto durante la sesión. */
   async setHostControlAllowed(allowed: boolean): Promise<void> {
     if (this.state.role !== 'host' || this.state.phase === 'idle') return
-    const allow = allowed && this.localControlAvailable
+    const allow = allowed && this.localCaps.available
     await window.remotozas.host.setControlAllowed(allow)
     this.set({ hostAllowsControl: allow })
+    if (this.files) this.files.acceptIncoming = this.authorized && allow
     this.sendControlState()
   }
 
@@ -219,12 +291,55 @@ export class WebRTCSessionController {
     this.set({ viewerControlEnabled: enabled })
   }
 
+  /** Visor: activa/desactiva el portapapeles compartido. */
+  setClipboardSync(enabled: boolean): void {
+    if (this.state.role !== 'viewer') return
+    this.set({ clipboardSync: enabled })
+  }
+
   /** Visor: envía un evento de entrada al host si el control está permitido. */
   sendInput(event: RemoteInputEvent): void {
-    const s = this.state
-    if (s.role !== 'viewer' || s.phase !== 'connected') return
-    if (!s.viewerControlEnabled || !s.hostAllowsControl || !s.controlAvailable) return
+    if (!this.canControl()) return
     this.sendRaw(event)
+  }
+
+  /** Visor: pide al host que transmita otra pantalla. */
+  selectScreen(id: string): void {
+    if (this.state.role !== 'viewer' || this.state.phase !== 'connected') return
+    this.sendRaw({ t: 'select-screen', id })
+  }
+
+  /** Visor: cambia el perfil de calidad/fluidez. */
+  setQuality(preset: QualityPreset): void {
+    if (this.state.role !== 'viewer' || this.state.phase !== 'connected') return
+    this.sendRaw({ t: 'quality', preset })
+  }
+
+  /** Cualquier rol: envía archivos al otro equipo. */
+  sendFiles(files: File[]): void {
+    if (!this.files || this.state.phase !== 'connected' || files.length === 0) return
+    if (this.state.role === 'host' && !this.authorized) return
+    this.files.send(files)
+  }
+
+  cancelTransfer(id: string): void {
+    this.files?.cancel(id)
+  }
+
+  clearTransfers(): void {
+    this.files?.clearFinished()
+  }
+
+  private canControl(): boolean {
+    const s = this.state
+    return (
+      s.role === 'viewer' &&
+      s.phase === 'connected' &&
+      !s.awaitingAuth &&
+      s.viewerControlEnabled &&
+      s.hostAllowsControl &&
+      s.controlAvailable
+    )
   }
 
   // ----------------------------------------------------------------------
@@ -237,7 +352,6 @@ export class WebRTCSessionController {
     switch (message.type) {
       case 'request-sent': {
         if (s.role !== 'viewer' || s.phase !== 'requesting' || s.peerId !== message.targetId) {
-          // Respuesta a una solicitud que el usuario ya canceló.
           if (this.cancelPending) this.client.send({ type: 'hangup', sessionId: message.sessionId })
           this.cancelPending = false
           return
@@ -248,6 +362,7 @@ export class WebRTCSessionController {
 
       case 'error': {
         if (message.requestType === 'connect-request' && s.phase === 'requesting') {
+          this.pendingPassword = null
           this.set(IDLE)
           this.notice('error', ERROR_MESSAGES[message.code] ?? message.message)
         } else if (message.requestType !== 'register') {
@@ -258,6 +373,7 @@ export class WebRTCSessionController {
 
       case 'request-rejected': {
         if (s.sessionId !== message.sessionId) return
+        this.pendingPassword = null
         this.set(IDLE)
         this.notice(
           'warning',
@@ -270,8 +386,8 @@ export class WebRTCSessionController {
 
       case 'request-accepted': {
         if (s.sessionId !== message.sessionId || s.role !== 'viewer') return
-        this.set({ phase: 'connecting' })
-        this.createViewerPeer()
+        this.set({ phase: 'connecting', awaitingAuth: this.pendingPassword !== null })
+        if (!this.pc) this.createPeer()
         return
       }
 
@@ -280,16 +396,7 @@ export class WebRTCSessionController {
           this.client.send({ type: 'connect-response', sessionId: message.sessionId, accepted: false })
           return
         }
-        this.set({
-          ...IDLE,
-          phase: 'incoming',
-          role: 'host',
-          sessionId: message.sessionId,
-          peerId: message.fromId,
-          peerName: message.fromName ?? null,
-          controlAvailable: this.localControlAvailable
-        })
-        window.remotozas.window.requestAttention()
+        void this.onIncomingRequest(message)
         return
       }
 
@@ -321,6 +428,38 @@ export class WebRTCSessionController {
       case 'registered':
         return
     }
+  }
+
+  private async onIncomingRequest(message: Extract<ServerMessage, { type: 'incoming-request' }>): Promise<void> {
+    const base: Partial<SessionState> = {
+      ...IDLE,
+      role: 'host',
+      sessionId: message.sessionId,
+      peerId: message.fromId,
+      peerName: message.fromName ?? null,
+      controlAvailable: this.localCaps.available,
+      sasAvailable: this.localCaps.sas
+    }
+    this.authorized = false
+    this.authAttempted = false
+
+    if (message.mode === 'unattended') {
+      // Reserva el estado antes de la llamada asíncrona para rechazar otras solicitudes.
+      this.set({ ...base, phase: 'connecting', mode: 'unattended', awaitingAuth: true })
+      const status = await window.remotozas.unattended.getStatus().catch(() => null)
+      if (this.state.sessionId !== message.sessionId) return
+      if (status?.enabled) {
+        this.client.send({ type: 'connect-response', sessionId: message.sessionId, accepted: true })
+        return
+      }
+      // Sin acceso desatendido: se pregunta al usuario como en una sesión normal.
+      this.set({ ...base, phase: 'incoming', mode: 'attended', unattendedUnavailable: true })
+      window.remotozas.window.requestAttention()
+      return
+    }
+
+    this.set({ ...base, phase: 'incoming', mode: 'attended' })
+    window.remotozas.window.requestAttention()
   }
 
   // ----------------------------------------------------------------------
@@ -355,6 +494,8 @@ export class WebRTCSessionController {
       this.set({ connectionState })
       if (connectionState === 'connected' && this.state.phase === 'connecting') {
         this.set({ phase: 'connected' })
+        if (this.state.role === 'viewer') this.startStats()
+        if (this.state.role === 'host') void this.applyQuality(this.state.quality)
       } else if (connectionState === 'failed') {
         this.notice('error', 'No se pudo establecer la conexión directa entre los equipos.')
         this.hangup()
@@ -367,28 +508,52 @@ export class WebRTCSessionController {
       this.set({ remoteStream: stream })
     }
 
-    const channel = pc.createDataChannel(INPUT_CHANNEL_LABEL, {
-      negotiated: true,
-      id: INPUT_CHANNEL_ID,
-      ordered: true
-    })
-    channel.onopen = () => {
-      if (this.state.role === 'host') this.sendControlState()
-    }
+    const channel = pc.createDataChannel(INPUT_CHANNEL_LABEL, { negotiated: true, id: INPUT_CHANNEL_ID, ordered: true })
+    channel.onopen = () => this.onChannelOpen()
     channel.onmessage = (event: MessageEvent) => this.onChannelMessage(event)
+
+    const filesChannel = pc.createDataChannel(FILES_CHANNEL_LABEL, { negotiated: true, id: FILES_CHANNEL_ID, ordered: true })
+    const files = new FileTransferManager(
+      filesChannel,
+      (transfers) => this.set({ transfers }),
+      (kind, text) => this.notice(kind, text)
+    )
+    // El visor acepta archivos del host; el host, solo con la sesión autorizada y el control permitido.
+    files.acceptIncoming = this.state.role === 'viewer' || (this.authorized && this.state.hostAllowsControl)
 
     this.pc = pc
     this.channel = channel
+    this.files = files
     this.pendingIce = []
     return pc
   }
 
-  private createViewerPeer(): void {
-    // El visor solo responde: el transceptor de vídeo lo crea la oferta del host.
-    if (!this.pc) this.createPeer()
+  private async startHosting(sessionId: string): Promise<void> {
+    const pc = this.createPeer()
+    // Transceptor sin pista: la pantalla se añade con replaceTrack al autorizar.
+    const transceiver = pc.addTransceiver('video', { direction: 'sendonly', streams: [new MediaStream()] })
+    this.videoSender = transceiver.sender
+
+    const offer = await pc.createOffer()
+    await pc.setLocalDescription(offer)
+    if (this.pc !== pc || !pc.localDescription) return
+    this.client.send({ type: 'signal', sessionId, payload: { kind: 'offer', sdp: pc.localDescription.sdp } })
+
+    if (this.authorized) {
+      await this.startCapture()
+    } else {
+      this.authTimer = window.setTimeout(() => {
+        if (this.state.sessionId !== sessionId || this.authorized) return
+        this.sendRaw({ t: 'auth-result', ok: false, reason: 'timeout' })
+        this.notice('warning', 'Sesión desatendida cancelada: no se recibió la contraseña.')
+        window.setTimeout(() => this.hangup(), 200)
+      }, AUTH_TIMEOUT_MS)
+    }
   }
 
-  private async startHosting(sessionId: string): Promise<void> {
+  /** Host: captura la pantalla seleccionada y la pone en el transceptor de vídeo. */
+  private async startCapture(): Promise<boolean> {
+    const sessionId = this.state.sessionId
     let stream: MediaStream
     try {
       stream = await navigator.mediaDevices.getDisplayMedia(CAPTURE_CONSTRAINTS)
@@ -396,32 +561,70 @@ export class WebRTCSessionController {
       console.error('[webrtc] getDisplayMedia', err)
       this.notice('error', 'No se pudo capturar la pantalla.')
       this.hangup()
-      return
+      return false
     }
-    if (this.state.sessionId !== sessionId || this.state.role !== 'host') {
-      stream.getTracks().forEach((t) => t.stop())
-      return
-    }
-    this.localStream = stream
-
     const track = stream.getVideoTracks()[0]
-    if (track) {
-      track.contentHint = 'detail'
-      track.onended = () => {
-        if (this.localStream === stream) {
-          this.notice('warning', 'La captura de pantalla se ha detenido.')
-          this.hangup()
-        }
+    if (!track || this.state.sessionId !== sessionId || this.state.role !== 'host' || !this.videoSender) {
+      stream.getTracks().forEach((t) => t.stop())
+      return false
+    }
+
+    const previous = this.captureTrack
+    this.captureTrack = track
+    track.onended = () => {
+      if (this.captureTrack === track) {
+        this.notice('warning', 'La captura de pantalla se ha detenido.')
+        this.hangup()
       }
     }
+    await this.videoSender.replaceTrack(track)
+    if (previous) {
+      previous.onended = null
+      previous.stop()
+    }
+    await this.applyQuality(this.state.quality)
+    await this.sendScreens()
+    return true
+  }
 
-    const pc = this.createPeer()
-    for (const t of stream.getTracks()) pc.addTrack(t, stream)
+  private async applyQuality(preset: QualityPreset): Promise<void> {
+    const settings = QUALITY_SETTINGS[preset]
+    this.set({ quality: preset })
+    const track = this.captureTrack
+    if (track) {
+      track.contentHint = settings.contentHint
+      await track
+        .applyConstraints({ frameRate: { ideal: settings.maxFramerate, max: settings.maxFramerate } })
+        .catch((err: unknown) => console.warn('[webrtc] applyConstraints', err))
+    }
+    const sender = this.videoSender
+    if (sender) {
+      const params = sender.getParameters()
+      const encoding = params.encodings?.[0]
+      if (encoding) {
+        encoding.maxBitrate = settings.maxBitrate
+        encoding.maxFramerate = settings.maxFramerate
+        encoding.scaleResolutionDownBy = settings.scaleResolutionDownBy
+        params.degradationPreference = settings.degradationPreference
+        await sender.setParameters(params).catch((err: unknown) => console.warn('[webrtc] setParameters', err))
+      }
+    }
+    this.sendRaw({ t: 'quality-applied', preset })
+  }
 
-    const offer = await pc.createOffer()
-    await pc.setLocalDescription(offer)
-    if (this.pc !== pc || !pc.localDescription) return
-    this.client.send({ type: 'signal', sessionId, payload: { kind: 'offer', sdp: pc.localDescription.sdp } })
+  private async sendScreens(): Promise<void> {
+    if (this.state.role !== 'host' || !this.authorized) return
+    const sources = await window.remotozas.screen.listSources().catch(() => [])
+    const screens: RemoteScreen[] = sources.map((s) => ({
+      id: s.id,
+      name: s.name,
+      width: s.width,
+      height: s.height,
+      isPrimary: s.isPrimary
+    }))
+    const activeId = sources.find((s) => s.selected)?.id ?? null
+    this.set({ screens, activeScreenId: activeId })
+    this.sendRaw({ t: 'screens', screens, activeId })
   }
 
   private async handleSignal(payload: SignalPayload): Promise<void> {
@@ -431,7 +634,7 @@ export class WebRTCSessionController {
     switch (payload.kind) {
       case 'offer': {
         if (this.state.role !== 'viewer') return
-        if (!this.pc) this.createViewerPeer()
+        if (!this.pc) this.createPeer()
         const pc = this.pc
         if (!pc) return
         await pc.setRemoteDescription({ type: 'offer', sdp: payload.sdp })
@@ -479,20 +682,32 @@ export class WebRTCSessionController {
   }
 
   // ----------------------------------------------------------------------
-  // DataChannel
+  // DataChannel de control
   // ----------------------------------------------------------------------
 
-  private sendRaw(message: RemoteInputEvent | HostToViewerMessage): void {
+  private sendRaw(message: RemoteInputEvent | ViewerToHostControl | HostToViewerMessage): void {
     const channel = this.channel
     if (channel && channel.readyState === 'open') channel.send(JSON.stringify(message))
+  }
+
+  private onChannelOpen(): void {
+    if (this.state.role === 'host') {
+      this.sendControlState()
+      void this.sendScreens()
+      this.sendRaw({ t: 'quality-applied', preset: this.state.quality })
+    } else if (this.pendingPassword !== null) {
+      this.sendRaw({ t: 'auth', password: this.pendingPassword })
+      this.pendingPassword = null
+    }
   }
 
   private sendControlState(): void {
     if (this.state.role !== 'host') return
     this.sendRaw({
       t: 'control-state',
-      allowed: this.state.hostAllowsControl,
-      available: this.localControlAvailable
+      allowed: this.authorized && this.state.hostAllowsControl,
+      available: this.localCaps.available,
+      sas: this.localCaps.sas
     })
   }
 
@@ -504,31 +719,156 @@ export class WebRTCSessionController {
     } catch {
       return
     }
+    if (this.state.role === 'host') this.onHostChannelMessage(data)
+    else this.onViewerChannelMessage(data)
+  }
 
-    if (this.state.role === 'host') {
-      if (!this.state.hostAllowsControl) return
+  private onHostChannelMessage(data: unknown): void {
+    if (isInputMessage(data)) {
+      if (!this.authorized || !this.state.hostAllowsControl) return
       const input = parseRemoteInputEvent(data)
       if (input) window.remotozas.input.send(input)
       return
     }
+    const msg = parseViewerControl(data)
+    if (!msg) return
 
-    const control = parseHostToViewerMessage(data)
-    if (control) {
-      const wasAllowed = this.state.hostAllowsControl
-      this.set({ hostAllowsControl: control.allowed, controlAvailable: control.available })
-      if (this.state.phase === 'connected' && wasAllowed && !control.allowed) {
-        this.notice('warning', 'El otro equipo ha desactivado el control remoto.')
-      } else if (this.state.phase === 'connected' && !wasAllowed && control.allowed) {
-        this.notice('info', 'El otro equipo ha permitido el control remoto.')
+    switch (msg.t) {
+      case 'auth':
+        void this.onAuthAttempt(msg.password)
+        return
+      case 'clipboard':
+        if (this.authorized && this.state.hostAllowsControl) void window.remotozas.clipboard.writeText(msg.text)
+        return
+      case 'select-screen':
+        if (this.authorized) void this.switchScreen(msg.id)
+        return
+      case 'quality':
+        if (this.authorized) void this.applyQuality(msg.preset)
+        return
+    }
+  }
+
+  private async onAuthAttempt(password: string): Promise<void> {
+    const { sessionId, peerId, mode } = this.state
+    // Un único intento por sesión; solo en sesiones desatendidas pendientes de autorizar.
+    if (mode !== 'unattended' || this.authorized || this.authAttempted || !sessionId || !peerId) return
+    this.authAttempted = true
+    if (this.authTimer !== null) {
+      window.clearTimeout(this.authTimer)
+      this.authTimer = null
+    }
+
+    const result = await window.remotozas.unattended.verify(peerId, password)
+    if (this.state.sessionId !== sessionId) return
+
+    if (!result.ok) {
+      this.sendRaw({ t: 'auth-result', ok: false, ...(result.reason ? { reason: result.reason } : {}) })
+      this.notice('warning', `Intento de acceso desatendido de ${formatPeerId(peerId)} rechazado.`)
+      window.setTimeout(() => this.hangup(), 300)
+      return
+    }
+
+    const allow = result.allowControl && this.localCaps.available
+    await window.remotozas.host.setSession({ sessionId, peerId, allowControl: allow })
+    this.authorized = true
+    this.set({ awaitingAuth: false, hostAllowsControl: allow })
+    if (this.files) this.files.acceptIncoming = allow
+    this.sendRaw({ t: 'auth-result', ok: true })
+    this.sendControlState()
+    this.notice('info', `Sesión desatendida iniciada por ${formatPeerId(peerId)}.`)
+    await this.startCapture()
+  }
+
+  private async switchScreen(id: string): Promise<void> {
+    const selected = await window.remotozas.screen.selectSource(id)
+    if (!selected) return
+    if (await this.startCapture()) {
+      this.notice('info', `Compartiendo ${selected.name}.`)
+    }
+  }
+
+  private onViewerChannelMessage(data: unknown): void {
+    const msg = parseHostMessage(data)
+    if (!msg) return
+
+    switch (msg.t) {
+      case 'control-state': {
+        const wasAllowed = this.state.hostAllowsControl
+        this.set({ hostAllowsControl: msg.allowed, controlAvailable: msg.available, sasAvailable: msg.sas })
+        if (this.state.phase === 'connected' && !this.state.awaitingAuth) {
+          if (wasAllowed && !msg.allowed) this.notice('warning', 'El otro equipo ha desactivado el control remoto.')
+          else if (!wasAllowed && msg.allowed) this.notice('info', 'El otro equipo ha permitido el control remoto.')
+        }
+        return
       }
+      case 'auth-result':
+        if (msg.ok) {
+          this.set({ awaitingAuth: false })
+          this.notice('success', 'Acceso desatendido concedido.')
+        } else {
+          this.notice('error', AUTH_FAILURE_TEXT[msg.reason ?? 'invalid'])
+          this.hangup()
+        }
+        return
+      case 'screens':
+        this.set({ screens: msg.screens, activeScreenId: msg.activeId })
+        return
+      case 'clipboard':
+        if (this.state.clipboardSync) void window.remotozas.clipboard.writeText(msg.text)
+        return
+      case 'quality-applied':
+        this.set({ quality: msg.preset })
+        return
     }
   }
 
   private onControlRevoked(): void {
     if (this.state.role !== 'host' || this.state.phase === 'idle') return
     this.set({ hostAllowsControl: false })
+    if (this.files) this.files.acceptIncoming = false
     this.sendControlState()
     this.notice('warning', 'Control remoto revocado con el atajo de emergencia.')
+  }
+
+  // ----------------------------------------------------------------------
+  // Portapapeles compartido
+  // ----------------------------------------------------------------------
+
+  /** El portapapeles se comparte solo en sesiones conectadas con control permitido. */
+  private clipboardActive(): boolean {
+    const s = this.state
+    if (s.phase !== 'connected' || s.awaitingAuth || !s.hostAllowsControl) return false
+    return s.role === 'host' ? this.authorized : s.clipboardSync
+  }
+
+  private syncClipboardWatching(): void {
+    const want = this.clipboardActive()
+    if (want === this.clipboardWatching) return
+    this.clipboardWatching = want
+    void window.remotozas.clipboard.setWatching(want)
+  }
+
+  private onLocalClipboard(text: string): void {
+    if (this.clipboardActive()) this.sendRaw({ t: 'clipboard', text })
+  }
+
+  // ----------------------------------------------------------------------
+  // Estadísticas (visor)
+  // ----------------------------------------------------------------------
+
+  private startStats(): void {
+    if (this.statsTimer !== null) return
+    this.statsTimer = window.setInterval(() => {
+      const pc = this.pc
+      if (!pc) return
+      this.statsSampler
+        .sample(pc)
+        .then((stats) => {
+          if (this.pc === pc) this.set({ stats })
+        })
+        .catch(() => undefined)
+    }, STATS_INTERVAL_MS)
   }
 
   // ----------------------------------------------------------------------
@@ -538,6 +878,12 @@ export class WebRTCSessionController {
   private teardown(kind: NoticeKind | null, text: string | null): void {
     const wasHost = this.state.role === 'host'
 
+    if (this.authTimer !== null) window.clearTimeout(this.authTimer)
+    if (this.statsTimer !== null) window.clearInterval(this.statsTimer)
+    this.authTimer = null
+    this.statsTimer = null
+
+    this.files?.dispose()
     if (this.channel) {
       this.channel.onopen = null
       this.channel.onmessage = null
@@ -549,13 +895,21 @@ export class WebRTCSessionController {
       this.pc.ontrack = null
       this.pc.close()
     }
-    this.localStream?.getTracks().forEach((t) => t.stop())
+    if (this.captureTrack) {
+      this.captureTrack.onended = null
+      this.captureTrack.stop()
+    }
     this.state.remoteStream?.getTracks().forEach((t) => t.stop())
 
     this.pc = null
     this.channel = null
-    this.localStream = null
+    this.files = null
+    this.videoSender = null
+    this.captureTrack = null
     this.pendingIce = []
+    this.pendingPassword = null
+    this.authorized = false
+    this.authAttempted = false
     this.signalChain = Promise.resolve()
 
     if (wasHost) void window.remotozas.host.setSession(null)
@@ -581,13 +935,19 @@ export function useWebRTC(client: SignalingClient, onNotice: NoticeHandler) {
 
   return {
     state,
-    connect: (id: string) => controller.connect(id),
+    connect: (id: string, password?: string) => controller.connect(id, password),
     accept: (allowControl: boolean) => controller.accept(allowControl),
     reject: () => controller.reject(),
     hangup: () => controller.hangup(),
     setHostControlAllowed: (allowed: boolean) => controller.setHostControlAllowed(allowed),
     setViewerControlEnabled: (enabled: boolean) => controller.setViewerControlEnabled(enabled),
-    sendInput: (event: RemoteInputEvent) => controller.sendInput(event)
+    setClipboardSync: (enabled: boolean) => controller.setClipboardSync(enabled),
+    sendInput: (event: RemoteInputEvent) => controller.sendInput(event),
+    selectScreen: (id: string) => controller.selectScreen(id),
+    setQuality: (preset: QualityPreset) => controller.setQuality(preset),
+    sendFiles: (files: File[]) => controller.sendFiles(files),
+    cancelTransfer: (id: string) => controller.cancelTransfer(id),
+    clearTransfers: () => controller.clearTransfers()
   }
 }
 

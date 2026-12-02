@@ -6,7 +6,9 @@
  * (A = visor, B = host) con perfiles temporales, y las maneja mediante el
  * Chrome DevTools Protocol para comprobar el flujo completo:
  *
- *   registro → solicitud → aviso de aceptación → vídeo WebRTC → colgar → rechazo
+ *   registro → solicitud → aviso de aceptación → vídeo WebRTC → estadísticas →
+ *   cambio de monitor → calidad → envío de archivo → colgar → rechazo →
+ *   acceso desatendido (contraseña incorrecta y correcta)
  *
  * El control de entrada se desactiva (REMOTOZAS_INPUT_BACKEND=none) para no
  * mover el ratón ni pulsar teclas del equipo donde se ejecuta.
@@ -18,10 +20,10 @@
  *      node scripts/e2e.mjs    (usa la compilación existente en out/)
  */
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { createServer } from 'node:net'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomBytes } from 'node:crypto'
@@ -157,6 +159,7 @@ async function openCdp(label, url) {
   return {
     label,
     consoleLines,
+    call,
     async evaluate(expression) {
       const msg = await call('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })
       if (msg.result?.exceptionDetails) {
@@ -193,14 +196,17 @@ const clickButton = (text) => `(() => {
   return true
 })()`
 
-const typeRemoteId = (id) => `(() => {
-  const input = document.getElementById('remote-id')
+/** Escribe en un <input> controlado por React. */
+const setInput = (selector, value) => `(() => {
+  const input = document.querySelector(${JSON.stringify(selector)})
   if (!input) return false
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
-  setter.call(input, ${JSON.stringify(id)})
+  setter.call(input, ${JSON.stringify(value)})
   input.dispatchEvent(new Event('input', { bubbles: true }))
   return true
 })()`
+
+const videoWidth = `(() => document.querySelector('video')?.videoWidth ?? 0)()`
 
 async function click(page, text) {
   if (!(await page.evaluate(clickButton(text)))) {
@@ -208,10 +214,47 @@ async function click(page, text) {
   }
 }
 
-async function requestConnection(viewer, targetId) {
-  if (!(await viewer.evaluate(typeRemoteId(targetId)))) throw new Error('No se encontró el campo del ID remoto')
+async function requestConnection(viewer, targetId, password) {
+  if (!(await viewer.evaluate(setInput('#remote-id', targetId)))) throw new Error('No se encontró el campo del ID remoto')
+  const hasPasswordField = await viewer.evaluate(`!!document.getElementById('remote-password')`)
+  if (password !== undefined && !hasPasswordField) await click(viewer, 'Acceso desatendido')
+  if (password === undefined && hasPasswordField) await click(viewer, 'Acceso desatendido')
+  if (password !== undefined) {
+    await sleep(100)
+    if (!(await viewer.evaluate(setInput('#remote-password', password)))) throw new Error('No se encontró el campo de contraseña')
+  }
   await sleep(150)
   await click(viewer, 'Conectar')
+}
+
+/** Abre un menú de la barra de sesión (por su title) y elige una opción (por su texto). */
+async function chooseMenu(page, menuTitle, optionText) {
+  const opened = await page.evaluate(`(() => {
+    const b = document.querySelector('[data-toolbar] button[title=${JSON.stringify(menuTitle)}]')
+    if (!b || b.disabled) return false
+    b.click()
+    return true
+  })()`)
+  if (!opened) throw new Error(`Menú "${menuTitle}" no disponible en ${page.label}`)
+  await sleep(150)
+  const chosen = await page.evaluate(`(() => {
+    const b = [...document.querySelectorAll('[data-menu] button')]
+      .find((x) => x.textContent.includes(${JSON.stringify(optionText)}) && !x.disabled)
+    if (!b) return false
+    b.click()
+    return true
+  })()`)
+  if (!chosen) throw new Error(`Opción "${optionText}" no encontrada en el menú "${menuTitle}" de ${page.label}`)
+}
+
+/** Selecciona archivos en un <input type=file> mediante CDP (como si los eligiera el usuario). */
+async function setInputFiles(page, selector, files) {
+  await page.call('DOM.enable')
+  const { result: doc } = await page.call('DOM.getDocument', { depth: 0 })
+  const { result: found } = await page.call('DOM.querySelector', { nodeId: doc.root.nodeId, selector })
+  if (!found?.nodeId) throw new Error(`No se encontró ${selector} en ${page.label}`)
+  await page.call('DOM.setFileInputFiles', { nodeId: found.nodeId, files })
+  await page.evaluate(`document.querySelector(${JSON.stringify(selector)}).dispatchEvent(new Event('change', { bubbles: true }))`)
 }
 
 // ---------------------------------------------------------------------------
@@ -240,6 +283,8 @@ async function main() {
   const profileDirs = Object.values(profiles).map((p) => join(appDataDir(), `RemotoZAS-${p}`))
   const processes = []
   const pages = []
+  const tempDir = mkdtempSync(join(tmpdir(), 'remotozas-e2e-'))
+  const downloadDirs = { A: join(tempDir, 'descargas-a'), B: join(tempDir, 'descargas-b') }
 
   const cleanup = () => {
     for (const page of pages) page.close()
@@ -249,7 +294,7 @@ async function main() {
     // Electron tarda un instante en liberar sus archivos al cerrarse.
     for (let attempt = 0; attempt < 10; attempt++) {
       try {
-        for (const dir of profileDirs) rmSync(dir, { recursive: true, force: true })
+        for (const dir of [...profileDirs, tempDir]) rmSync(dir, { recursive: true, force: true })
         return
       } catch {
         await sleep(300)
@@ -298,7 +343,8 @@ async function main() {
             ...appEnv,
             REMOTOZAS_PROFILE: profiles[label],
             REMOTOZAS_SIGNALING_URL: `ws://127.0.0.1:${signalingPort}`,
-            REMOTOZAS_INPUT_BACKEND: 'none'
+            REMOTOZAS_INPUT_BACKEND: 'none',
+            REMOTOZAS_DOWNLOAD_DIR: downloadDirs[label]
           }
         })
       )
@@ -341,6 +387,37 @@ async function main() {
     await waitFor(A, `document.querySelector('[data-toolbar]')?.textContent.includes('Solo ver') ?? false`, 'barra de A en "Solo ver"')
     ok('B muestra la sesión activa y ambos lados reflejan "solo visualización"')
 
+    // ----- 3b. Estadísticas, monitores y calidad
+    await waitFor(A, `document.querySelector('[data-stats]')?.textContent.includes('fps') ?? false`, 'estadísticas en A')
+    info(`estadísticas: ${await A.evaluate(`document.querySelector('[data-stats]').textContent`)}`)
+    ok('A muestra fps, tasa de bits y latencia')
+
+    await chooseMenu(A, 'Cambiar de monitor remoto', 'Pantalla')
+    await waitFor(B, hasText('Compartiendo'), 'B vuelve a capturar la pantalla elegida')
+    await waitFor(A, `${videoWidth} > 0`, 'vídeo tras cambiar de monitor', VIDEO_TIMEOUT_MS)
+    ok('el cambio de monitor recaptura la pantalla sin renegociar')
+
+    const fullWidth = await A.evaluate(videoWidth)
+    await chooseMenu(A, 'Calidad y fluidez del vídeo', 'Ahorro de datos')
+    await waitFor(A, `${videoWidth} > 0 && ${videoWidth} <= ${Math.ceil(fullWidth / 2) + 2}`, 'resolución reducida en A', VIDEO_TIMEOUT_MS)
+    const savedWidth = await A.evaluate(videoWidth)
+    await chooseMenu(A, 'Calidad y fluidez del vídeo', 'Equilibrado')
+    await waitFor(A, `${videoWidth} === ${fullWidth}`, 'resolución completa en A', VIDEO_TIMEOUT_MS)
+    ok(`los perfiles de calidad se aplican en vivo (${fullWidth} px → ${savedWidth} px → ${fullWidth} px)`)
+
+    // ----- 3c. Transferencia de archivos B → A
+    const payload = randomBytes(300 * 1024 + 123)
+    const sourceFile = join(tempDir, 'prueba e2e.bin')
+    writeFileSync(sourceFile, payload)
+    await setInputFiles(B, 'input[data-send-files]', [sourceFile])
+    await waitFor(A, hasText('Archivo recibido'), 'archivo recibido en A')
+    await waitFor(B, `!!document.querySelector('[data-transfer-status="done"]')`, 'envío completado en B')
+    const received = readdirSync(downloadDirs.A)
+    if (received.length !== 1 || !readFileSync(join(downloadDirs.A, received[0])).equals(payload)) {
+      throw new Error(`Archivo recibido incorrecto: ${JSON.stringify(received)}`)
+    }
+    ok(`archivo de ${payload.length} bytes enviado de B a A e idéntico al original`)
+
     // ----- 4. Colgar desde A
     await click(A, 'Desconectar')
     await waitFor(A, hasText('Puesto de trabajo remoto'), 'A vuelve al inicio')
@@ -357,6 +434,27 @@ async function main() {
     await click(B, 'Rechazar')
     await waitFor(A, hasText('ha rechazado la conexión'), 'aviso de rechazo en A')
     ok('el rechazo se notifica a A')
+
+    // ----- 6. Acceso desatendido
+    await B.evaluate(
+      `window.remotozas.unattended.configure({ enabled: true, allowControl: true, password: 'clave-e2e-123' }).then(() => true)`
+    )
+    await requestConnection(A, idB, 'contraseña-mala')
+    await waitFor(A, hasText('Contraseña incorrecta'), 'aviso de contraseña incorrecta en A')
+    await waitFor(A, hasText('Puesto de trabajo remoto'), 'A vuelve al inicio tras el fallo')
+    await waitFor(B, hasText('Puesto de trabajo remoto'), 'B vuelve al inicio tras el fallo')
+    if (await B.evaluate(hasText('Solicitud de conexión entrante'))) throw new Error('B mostró el aviso en una sesión desatendida')
+    ok('una contraseña incorrecta se rechaza sin mostrar aviso en B')
+
+    await requestConnection(A, idB, 'clave-e2e-123')
+    await waitFor(A, `${videoWidth} > 0`, 'vídeo en la sesión desatendida', VIDEO_TIMEOUT_MS)
+    await waitFor(B, `!!document.querySelector('[data-unattended-badge]')`, 'indicador de sesión desatendida en B')
+    if (await B.evaluate(hasText('Solicitud de conexión entrante'))) throw new Error('B mostró el aviso en una sesión desatendida')
+    ok('con la contraseña correcta A entra sin intervención en B')
+
+    await click(A, 'Desconectar')
+    await waitFor(B, hasText('Puesto de trabajo remoto'), 'B vuelve al inicio')
+    ok('la sesión desatendida finaliza correctamente')
 
     console.log('\n\x1b[32mPrueba E2E superada.\x1b[0m\n')
   } catch (err) {

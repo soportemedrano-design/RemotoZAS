@@ -3,7 +3,10 @@ import { join } from 'node:path'
 import { app, BrowserWindow, globalShortcut, session } from 'electron'
 import { EMERGENCY_SHORTCUT, IPC } from '@shared/ipc'
 import { DEFAULT_SIGNALING_URL } from '@shared/signaling'
+import { ClipboardWatcher } from './clipboard-watch'
 import { ConfigStore, isValidSignalingUrl } from './config-store'
+import { FileReceiver } from './file-receiver'
+import { UnattendedService } from './unattended'
 import { loadInputController } from './input'
 import { registerIpcHandlers } from './ipc'
 import { log } from './logger'
@@ -63,11 +66,20 @@ async function bootstrap(): Promise<void> {
     log.warn(`REMOTOZAS_SIGNALING_URL inválida ("${envUrl}"); se ignora`)
   }
 
+  const clipboardWatcher = new ClipboardWatcher((text) => {
+    mainWindow?.webContents.send(IPC.clipboardChanged, text)
+  })
+  const downloadDir = process.env.REMOTOZAS_DOWNLOAD_DIR?.trim() || join(app.getPath('downloads'), 'RemotoZAS')
+  const files = new FileReceiver(downloadDir)
+
   registerIpcHandlers({
     getWindow: () => mainWindow,
     config,
     capture,
     remote,
+    unattended: new UnattendedService(config),
+    clipboardWatcher,
+    files,
     profile,
     resolveSignalingUrl: () =>
       envUrl && isValidSignalingUrl(envUrl) ? envUrl : config.get().signalingUrl ?? DEFAULT_SIGNALING_URL
@@ -85,6 +97,8 @@ async function bootstrap(): Promise<void> {
   mainWindow.on('closed', () => {
     mainWindow = null
     remote.setSession(null)
+    clipboardWatcher.setWatching(false)
+    void files.cancelAll()
   })
 
   app.on('activate', () => {
@@ -96,6 +110,8 @@ async function bootstrap(): Promise<void> {
   app.on('will-quit', () => {
     globalShortcut.unregisterAll()
     remote.setSession(null)
+    clipboardWatcher.setWatching(false)
+    void files.cancelAll()
   })
 }
 

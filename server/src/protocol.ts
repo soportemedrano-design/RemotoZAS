@@ -28,9 +28,16 @@ export type SignalPayload =
   | { kind: 'answer'; sdp: string }
   | { kind: 'ice'; candidate: IceCandidatePayload }
 
+/**
+ * attended: el usuario del host debe aceptar la solicitud.
+ * unattended: el visor aporta una contraseña que el host verifica por el canal P2P cifrado
+ * (el servidor nunca la ve); si el host no tiene activado el acceso desatendido, se trata como attended.
+ */
+export type AccessMode = 'attended' | 'unattended'
+
 export type ClientMessage =
   | { type: 'register'; id: string; name?: string }
-  | { type: 'connect-request'; targetId: string }
+  | { type: 'connect-request'; targetId: string; mode?: AccessMode }
   | { type: 'connect-response'; sessionId: string; accepted: boolean }
   | { type: 'signal'; sessionId: string; payload: SignalPayload }
   | { type: 'hangup'; sessionId: string }
@@ -56,7 +63,7 @@ export type ServerMessage =
   | { type: 'registered'; id: string }
   | { type: 'error'; code: ErrorCode; message: string; requestType?: ClientMessageType }
   | { type: 'request-sent'; sessionId: string; targetId: string }
-  | { type: 'incoming-request'; sessionId: string; fromId: string; fromName?: string }
+  | { type: 'incoming-request'; sessionId: string; fromId: string; fromName?: string; mode: AccessMode }
   | { type: 'request-accepted'; sessionId: string; peerId: string }
   | { type: 'request-rejected'; sessionId: string; peerId: string; reason: RejectReason }
   | { type: 'session-started'; sessionId: string; peerId: string }
@@ -147,9 +154,13 @@ export function parseClientMessage(raw: string): ClientMessage | null {
       return msg
     }
 
-    case 'connect-request':
+    case 'connect-request': {
       if (typeof data.targetId !== 'string') return null
-      return { type: 'connect-request', targetId: data.targetId }
+      if (data.mode !== undefined && data.mode !== 'attended' && data.mode !== 'unattended') return null
+      const msg: Extract<ClientMessage, { type: 'connect-request' }> = { type: 'connect-request', targetId: data.targetId }
+      if (data.mode !== undefined) msg.mode = data.mode
+      return msg
+    }
 
     case 'connect-response':
       if (!isNonEmptyString(data.sessionId, SESSION_ID_MAX)) return null

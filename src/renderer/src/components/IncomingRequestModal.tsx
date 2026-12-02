@@ -8,6 +8,8 @@ interface IncomingRequestModalProps {
   peerName: string | null
   controlAvailable: boolean
   controlUnavailableReason?: string
+  /** Se intentó acceso desatendido pero este equipo no lo tiene activado. */
+  unattendedUnavailable?: boolean
   onAccept: (allowControl: boolean) => void
   onReject: () => void
 }
@@ -20,6 +22,7 @@ export function IncomingRequestModal({
   peerName,
   controlAvailable,
   controlUnavailableReason,
+  unattendedUnavailable = false,
   onAccept,
   onReject
 }: IncomingRequestModalProps) {
@@ -66,6 +69,11 @@ export function IncomingRequestModal({
         <p className="text-sm text-slate-300">
           Este equipo quiere <strong>ver tu pantalla</strong>. Acepta solo si conoces a quien lo solicita.
         </p>
+        {unattendedUnavailable && (
+          <p className="rounded-md bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+            Ha intentado entrar con contraseña, pero el acceso desatendido no está activado en este equipo.
+          </p>
+        )}
 
         <label
           className={`flex items-start gap-3 rounded-md border border-panel-600 bg-panel-900 p-3 text-sm ${
@@ -82,7 +90,7 @@ export function IncomingRequestModal({
           <span>
             <span className="flex items-center gap-1.5 font-medium">
               <MousePointer2 size={14} />
-              Permitir control de ratón y teclado
+              Permitir control, portapapeles y envío de archivos
             </span>
             <span className="text-xs text-slate-400">
               {controlAvailable

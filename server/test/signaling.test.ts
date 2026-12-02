@@ -263,6 +263,27 @@ describe('servidor de señalización', () => {
     assert.equal(incoming.fromName, 'Recepción')
   })
 
+  it('transmite el modo de acceso (attended por defecto, unattended si se pide)', async () => {
+    const a = await client()
+    const b = await client()
+    await a.register(ID_A)
+    await b.register(ID_B)
+
+    a.send({ type: 'connect-request', targetId: ID_B })
+    const first = await b.next('incoming-request')
+    assert.equal(first.mode, 'attended')
+    b.send({ type: 'connect-response', sessionId: first.sessionId, accepted: false })
+    await a.next('request-rejected')
+
+    a.send({ type: 'connect-request', targetId: ID_B, mode: 'unattended' })
+    const second = await b.next('incoming-request')
+    assert.equal(second.mode, 'unattended')
+  })
+
+  it('rechaza modos de acceso desconocidos', () => {
+    assert.equal(parseClientMessage(JSON.stringify({ type: 'connect-request', targetId: ID_B, mode: 'root' })), null)
+  })
+
   it('notifica el rechazo al solicitante', async () => {
     const a = await client()
     const b = await client()
