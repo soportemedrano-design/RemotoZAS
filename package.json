@@ -23,6 +23,8 @@
     "server:dev": "npm --prefix server run dev",
     "server:start": "npm --prefix server start",
     "server:test": "npm --prefix server test",
+    "test:e2e": "electron-vite build && node scripts/e2e.mjs",
+    "test": "npm run server:test && npm run test:e2e",
     "postinstall": "npm run server:install"
   },
   "dependencies": {

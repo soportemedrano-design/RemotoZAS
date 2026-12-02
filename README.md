@@ -125,6 +125,8 @@ Para conectar equipos **a través de Internet** se usan los servidores STUN púb
 | `npm run server:dev` | Servidor de señalización con recarga automática |
 | `npm run server:start` | Servidor de señalización |
 | `npm run server:test` | Tests del servidor (21 tests con `node:test`) |
+| `npm run test:e2e` | Compila y ejecuta la prueba de extremo a extremo con dos instancias reales (ver [Tests](#tests)) |
+| `npm test` | Tests del servidor y prueba E2E |
 
 ## Variables de entorno
 
@@ -138,6 +140,44 @@ Para conectar equipos **a través de Internet** se usan los servidores STUN púb
 | `REQUEST_TIMEOUT_MS` | servidor | Caducidad de una solicitud sin respuesta (30000) |
 
 El servidor expone `GET /health` con estadísticas (clientes, registros, sesiones).
+
+---
+
+## Tests
+
+### Servidor de señalización
+
+```bash
+npm run server:test
+```
+
+Son 21 tests (`node:test`) del protocolo y del servidor: registro, IDs duplicados, solicitud, aceptación y rechazo, caducidad, cancelación, retransmisión de SDP/ICE, intentos de colarse en una sesión ajena, equipos ocupados y desconexiones.
+
+### Prueba de extremo a extremo (`scripts/e2e.mjs`)
+
+```bash
+npm run test:e2e            # compila y ejecuta
+node scripts/e2e.mjs        # usa la compilación existente en out/
+node scripts/e2e.mjs --verbose   # muestra en vivo los logs de todos los procesos
+```
+
+El script levanta un servidor de señalización en un puerto libre y dos instancias reales de Electron (A = visor, B = host) con perfiles temporales. Después las maneja mediante el Chrome DevTools Protocol y comprueba:
+
+1. que ambas instancias se registran con IDs distintos de 9 dígitos;
+2. que A solicita la conexión y en B aparece el aviso de aceptación;
+3. que, al aceptar, A recibe el escritorio de B por WebRTC (vídeo con resolución real);
+4. que B muestra la sesión activa y ambos lados indican "solo visualización";
+5. que, al desconectar desde A, ambos vuelven al inicio y el servidor no conserva sesiones abiertas;
+6. que un rechazo de B se notifica a A.
+
+| Aspecto | Comportamiento |
+|---|---|
+| Control de entrada | Se desactiva (`REMOTOZAS_INPUT_BACKEND=none`): la prueba **no mueve el ratón ni pulsa teclas** |
+| Limpieza | Al terminar, pase o falle, cierra todos los procesos y borra los perfiles temporales (`%APPDATA%\RemotoZAS-e2e…`) |
+| Si falla | Termina con código 1 y muestra el paso que falló, la consola de cada ventana y los logs del servidor y de las dos instancias |
+| Requisitos | Node ≥ 22, dependencias instaladas y un **escritorio gráfico** (captura la pantalla real; no funciona en un CI sin pantalla) |
+
+No cubre el control real de ratón y teclado. Esa parte hay que probarla a mano entre dos equipos.
 
 ---
 
