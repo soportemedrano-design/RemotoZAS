@@ -1,0 +1,39 @@
+Nuevo proyecto llamado RemotoZAS guardarlo en c:\tool\RemotoZAS
+Actúa como un Arquitecto de Software Senior experto en aplicaciones de escritorio, WebRTC, redes P2P y desarrollo en React/TypeScript.
+
+Tu objetivo es construir un MVP funcional y modular de una aplicación de escritorio de acceso remoto estilo AnyDesk llamada "RemotoZAS".
+
+### 1. Stack Tecnológico Obligatorio
+- **Framework de Escritorio:** Electron (con `electron-vite`) + React 18 + TypeScript.
+- **Estilos e Interfaz:** Tailwind CSS + Lucide React (para iconografía limpia y técnica).
+- **Transmisión de Video y Datos P2P:** WebRTC nativo (`RTCPeerConnection` y `RTCDataChannel`).
+- **Servidor de Señalización:** Node.js + `ws` (WebSockets) en una carpeta `/server` independiente dentro del monorepo.
+- **Control Remoto Nativo (Mouse/Teclado):** `@nut-tree-fork/nut-js` (o `robotjs` si el entorno lo permite; usa una capa de abstracción para que no falle si no están compilados los binarios nativos).
+
+### 2. Arquitectura del Proyecto
+Crea la siguiente estructura de carpetas clara y bien separada:
+/deskflow
+  ├── /server          # Servidor de señalización WebSocket (gestiona IDs de 9 dígitos y oferta/respuesta SDP/ICE)
+  ├── /src
+  │    ├── /main       # Proceso principal de Electron (captura de pantalla con desktopCapturer y control de inputs)
+  │    ├── /preload    # ContextBridge seguro exponiendo IPCs específicos
+  │    └── /renderer   # Interfaz en React (UI estilo AnyDesk)
+
+### 3. Funcionalidades Requeridas (MVP)
+1. **Generación de ID Único:** Al abrir la app, debe generar y persistir un ID numérico de 9 dígitos (formato `XXX XXX XXX`) y registrarlo en el servidor de señalización.
+2. **Interfaz Estilo AnyDesk:**
+   - Panel izquierdo: Muestra "Este puesto de trabajo" con el ID grande, botón de copiar y estado de conexión al servidor (verde/rojo).
+   - Panel derecho: Input para ingresar el ID remoto + botón "Conectar".
+   - Vista de Sesión Activa: Canvas/Video a pantalla completa mostrando el escritorio remoto, barra superior flotante con controles (Desconectar, Pantalla Completa, Activar/Desactivar control remoto).
+3. **Flujo de Aceptación:** Cuando el Cliente A solicita conectarse al Cliente B, el Cliente B debe recibir un modal emergente con botones "Aceptar" o "Rechazar".
+4. **Captura de Pantalla (Host):** Usar `desktopCapturer` de Electron en el proceso `main` y transmitir el stream de video vía WebRTC al cliente.
+5. **Control de Eventos (Opcional/Fallback seguro):** Enviar coordenadas relativas `(x, y)` del mouse, clics y teclas desde el Cliente A hacia el Host B a través de un `RTCDataChannel` de baja latencia, ejecutándolos en el proceso `main` de B.
+
+### 4. Reglas de Ejecución para Claude Code
+- **Paso 1:** Inicializa la estructura de carpetas, `package.json` (raíz y `/server`) y configuraciones de TypeScript/Tailwind.
+- **Paso 2:** Implementa y prueba primero el servidor de señalización en `/server/index.ts`.
+- **Paso 3:** Implementa los procesos `main` y `preload` de Electron con tipado estricto.
+- **Paso 4:** Construye los componentes de React y la lógica del hook `useWebRTC.ts`.
+- **Paso 5:** Incluye un `README.md` con los comandos exactos para levantar el servidor de señalización y dos instancias locales de Electron simultáneamente para hacer pruebas.
+
+Comienza ejecutando el **Paso 1** y **Paso 2**. No omitas archivos ni dejes comentarios tipo `// TODO: implementar lógica aquí`. Escribe código completo y funcional.

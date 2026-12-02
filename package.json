@@ -1,0 +1,51 @@
+{
+  "name": "remotozas",
+  "productName": "RemotoZAS",
+  "version": "0.1.0",
+  "private": true,
+  "description": "RemotoZAS — acceso remoto de escritorio P2P (WebRTC) estilo AnyDesk",
+  "main": "./out/main/index.js",
+  "license": "UNLICENSED",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "dev:a": "cross-env REMOTOZAS_PROFILE=a electron-vite dev",
+    "dev:b": "cross-env REMOTOZAS_PROFILE=b electron-vite dev",
+    "build": "npm run typecheck && electron-vite build",
+    "dev:all": "concurrently -k -n server,A,B -c blue,green,magenta \"npm run server:dev\" \"npm run dev:a\" \"npm run dev:b\"",
+    "preview": "electron-vite preview",
+    "start:a": "cross-env REMOTOZAS_PROFILE=a electron .",
+    "start:b": "cross-env REMOTOZAS_PROFILE=b electron .",
+    "start:all": "npm run build && concurrently -k -n server,A,B -c blue,green,magenta \"npm run server:start\" \"npm run start:a\" \"npm run start:b\"",
+    "typecheck:node": "tsc --noEmit -p tsconfig.node.json --composite false",
+    "typecheck:web": "tsc --noEmit -p tsconfig.web.json --composite false",
+    "typecheck": "npm run typecheck:node && npm run typecheck:web",
+    "server:install": "npm --prefix server install",
+    "server:dev": "npm --prefix server run dev",
+    "server:start": "npm --prefix server start",
+    "server:test": "npm --prefix server test",
+    "postinstall": "npm run server:install"
+  },
+  "dependencies": {
+    "lucide-react": "^0.511.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "optionalDependencies": {
+    "@nut-tree-fork/nut-js": "^4.2.6"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.21",
+    "@types/react": "^18.3.23",
+    "@types/react-dom": "^18.3.7",
+    "@vitejs/plugin-react": "^4.5.0",
+    "autoprefixer": "^10.4.21",
+    "concurrently": "^9.1.2",
+    "cross-env": "^7.0.3",
+    "electron": "^37.2.0",
+    "electron-vite": "^3.1.0",
+    "postcss": "^8.5.3",
+    "tailwindcss": "^3.4.17",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}
