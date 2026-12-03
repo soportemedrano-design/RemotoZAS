@@ -12,7 +12,14 @@ import { registerIpcHandlers } from './ipc'
 import { log } from './logger'
 import { RemoteControlService } from './remote-control'
 import { ScreenCaptureService } from './screen-capture'
+import { createTray, getStartupSettings, setStartupSettings, startedHidden } from './tray'
 import { createMainWindow, requestAttention } from './window'
+
+/**
+ * URL de señalización por defecto grabada al compilar el instalador
+ * (REMOTOZAS_BUILD_SIGNALING_URL); vacía en desarrollo.
+ */
+declare const __BUILD_SIGNALING_URL__: string
 
 // ---------------------------------------------------------------------------
 // Perfil: permite ejecutar varias instancias en el mismo equipo (pruebas locales),
@@ -39,11 +46,16 @@ if (process.platform === 'win32' && process.env.REMOTOZAS_CAPTURER?.trim().toLow
 
 const profile = resolveProfile()
 app.setName('RemotoZAS')
+if (process.platform === 'win32') app.setAppUserModelId(profile ? `com.remotozas.app.${profile}` : 'com.remotozas.app')
 app.setPath('userData', join(app.getPath('appData'), profile ? `RemotoZAS-${profile}` : 'RemotoZAS'))
 
 const ALLOWED_PERMISSIONS = new Set(['media', 'display-capture', 'clipboard-sanitized-write', 'fullscreen'])
 
 let mainWindow: BrowserWindow | null = null
+/** true cuando el usuario elige "Salir": la ventana se cierra de verdad en vez de ocultarse. */
+let quitting = false
+
+const BUILD_SIGNALING_URL = isValidSignalingUrl(__BUILD_SIGNALING_URL__) ? __BUILD_SIGNALING_URL__ : null
 
 async function bootstrap(): Promise<void> {
   const config = await ConfigStore.load(app.getPath('userData'), {
@@ -81,8 +93,12 @@ async function bootstrap(): Promise<void> {
     clipboardWatcher,
     files,
     profile,
+    getStartup: () => getStartupSettings(config),
+    setStartup: (settings) => setStartupSettings(config, settings),
     resolveSignalingUrl: () =>
-      envUrl && isValidSignalingUrl(envUrl) ? envUrl : config.get().signalingUrl ?? DEFAULT_SIGNALING_URL
+      envUrl && isValidSignalingUrl(envUrl)
+        ? envUrl
+        : config.get().signalingUrl ?? BUILD_SIGNALING_URL ?? DEFAULT_SIGNALING_URL
   })
 
   const registered = globalShortcut.register(EMERGENCY_SHORTCUT, () => {
@@ -93,18 +109,49 @@ async function bootstrap(): Promise<void> {
   })
   if (!registered) log.warn(`No se pudo registrar el atajo de emergencia ${EMERGENCY_SHORTCUT}`)
 
-  mainWindow = createMainWindow(profile ? `RemotoZAS — ${profile}` : 'RemotoZAS')
-  mainWindow.on('closed', () => {
-    mainWindow = null
-    remote.setSession(null)
-    clipboardWatcher.setWatching(false)
-    void files.cancelAll()
+  const title = profile ? `RemotoZAS — ${profile}` : 'RemotoZAS'
+
+  const openWindow = (show: boolean): BrowserWindow => {
+    const win = createMainWindow(title, show)
+    // Con "seguir en segundo plano", cerrar la ventana solo la oculta: el renderer
+    // sigue conectado al servidor y puede recibir sesiones (también desatendidas).
+    win.on('close', (event) => {
+      if (!quitting && config.get().closeToTray) {
+        event.preventDefault()
+        win.hide()
+      }
+    })
+    win.on('closed', () => {
+      if (mainWindow === win) mainWindow = null
+      remote.setSession(null)
+      clipboardWatcher.setWatching(false)
+      void files.cancelAll()
+    })
+    return win
+  }
+
+  const showWindow = (): void => {
+    if (!mainWindow || mainWindow.isDestroyed()) mainWindow = openWindow(true)
+    else requestAttention(mainWindow)
+  }
+
+  mainWindow = openWindow(!startedHidden())
+  if (startedHidden()) log.info('Iniciado en segundo plano (bandeja del sistema)')
+
+  createTray({
+    peerId: config.get().id,
+    title,
+    onOpen: showWindow,
+    onQuit: () => {
+      quitting = true
+      app.quit()
+    }
   })
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      mainWindow = createMainWindow(profile ? `RemotoZAS — ${profile}` : 'RemotoZAS')
-    }
+  app.on('second-instance', showWindow)
+  app.on('activate', showWindow)
+  app.on('before-quit', () => {
+    quitting = true
   })
 
   app.on('will-quit', () => {
@@ -118,10 +165,6 @@ async function bootstrap(): Promise<void> {
 if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
-  app.on('second-instance', () => {
-    if (mainWindow) requestAttention(mainWindow)
-  })
-
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit()
   })

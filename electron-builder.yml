@@ -1,0 +1,56 @@
+# Empaquetado de RemotoZAS con electron-builder.
+#   npm run dist        → instalador NSIS + versión portable en dist/
+#   npm run dist:dir    → solo la carpeta desempaquetada (prueba rápida)
+# URL de señalización por defecto del instalador:
+#   REMOTOZAS_BUILD_SIGNALING_URL=wss://señal.ejemplo.com npm run dist
+appId: com.remotozas.app
+productName: RemotoZAS
+copyright: Copyright © 2026 RemotoZAS
+
+directories:
+  output: dist
+  buildResources: build
+
+# Binario de Electron ya instalado en node_modules: no se vuelve a descargar.
+electronDist: node_modules/electron/dist
+
+files:
+  - out/**
+  - resources/**
+  - package.json
+  - "!**/*.map"
+  # Módulos nativos de otras plataformas.
+  - "!node_modules/@nut-tree-fork/libnut-darwin/**"
+  - "!node_modules/@nut-tree-fork/libnut-linux/**"
+
+# El módulo nativo de nut-js (y sus DLL) no puede cargarse desde dentro del asar.
+asarUnpack:
+  - node_modules/@nut-tree-fork/libnut-win32/**
+
+win:
+  icon: build/icon.ico
+  executableName: RemotoZAS
+  target:
+    - target: nsis
+      arch: [x64]
+    - target: portable
+      arch: [x64]
+
+nsis:
+  artifactName: RemotoZAS-Setup-${version}.${ext}
+  oneClick: false
+  perMachine: false
+  allowElevation: true
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: always
+  createStartMenuShortcut: true
+  shortcutName: RemotoZAS
+  runAfterFinish: true
+  installerLanguages: [es_ES]
+  language: "3082"
+  # Conserva config.json (ID del puesto y contraseña desatendida) al desinstalar.
+  deleteAppDataOnUninstall: false
+  include: build/installer.nsh
+
+portable:
+  artifactName: RemotoZAS-Portable-${version}.${ext}

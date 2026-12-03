@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { Cpu, Loader2, Monitor, RefreshCw, Server, Settings } from 'lucide-react'
 import type { AppInfo, InputCapabilities, ScreenSource } from '@shared/ipc'
 import { Modal } from './Modal'
+import { StartupSection } from './StartupSection'
 import { UnattendedSection } from './UnattendedSection'
 
 interface SettingsModalProps {
@@ -144,6 +145,8 @@ export function SettingsModal({ info, capabilities, signalingUrl, locked, onSave
         </section>
 
         <UnattendedSection locked={locked} />
+
+        <StartupSection />
 
         <section className="border-t border-panel-600 pt-3 text-xs text-slate-500">
           RemotoZAS {info.version} · Electron {info.electron} · {info.platform}

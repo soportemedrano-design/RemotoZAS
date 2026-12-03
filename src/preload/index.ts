@@ -13,7 +13,9 @@ function subscribe<Args extends unknown[]>(channel: string, callback: (...args: 
 
 const api: RemotozasApi = {
   app: {
-    getInfo: () => ipcRenderer.invoke(IPC.appGetInfo)
+    getInfo: () => ipcRenderer.invoke(IPC.appGetInfo),
+    getStartup: () => ipcRenderer.invoke(IPC.appGetStartup),
+    setStartup: (settings) => ipcRenderer.invoke(IPC.appSetStartup, settings)
   },
   identity: {
     get: () => ipcRenderer.invoke(IPC.identityGet)

@@ -7,6 +7,8 @@ import type { RemoteInputEvent } from './input'
 
 export const IPC = {
   appGetInfo: 'app:get-info',
+  appGetStartup: 'app:get-startup',
+  appSetStartup: 'app:set-startup',
   identityGet: 'identity:get',
   settingsGetSignalingUrl: 'settings:get-signaling-url',
   settingsSetSignalingUrl: 'settings:set-signaling-url',
@@ -56,6 +58,18 @@ export interface AppInfo {
   /** Perfil local (REMOTOZAS_PROFILE) para ejecutar varias instancias en un mismo equipo. */
   profile: string | null
   deviceName: string
+  /** true en la app instalada (no en desarrollo). */
+  packaged: boolean
+}
+
+/** Arranque y funcionamiento en segundo plano (bandeja del sistema). */
+export interface StartupSettings {
+  /** Se abre al iniciar sesión en el sistema (minimizada en la bandeja). */
+  openAtLogin: boolean
+  /** Al cerrar la ventana sigue funcionando en la bandeja (necesario para el acceso desatendido). */
+  closeToTray: boolean
+  /** El inicio automático solo se puede configurar en la app instalada. */
+  openAtLoginAvailable: boolean
 }
 
 export interface Identity {
@@ -126,6 +140,8 @@ export type Unsubscribe = () => void
 export interface RemotozasApi {
   app: {
     getInfo(): Promise<AppInfo>
+    getStartup(): Promise<StartupSettings>
+    setStartup(settings: { openAtLogin: boolean; closeToTray: boolean }): Promise<StartupSettings>
   }
   identity: {
     get(): Promise<Identity>

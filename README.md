@@ -119,6 +119,34 @@ npm run dev:b
 
 ---
 
+## Instalador para Windows
+
+```bash
+npm run dist        # instalador + versión portable en dist/
+npm run dist:dir    # solo la carpeta dist/win-unpacked (prueba rápida, sin instalador)
+```
+
+| Archivo | Qué es |
+|---|---|
+| `dist/RemotoZAS-Setup-<versión>.exe` | Instalador NSIS en español. Por defecto instala solo para el usuario actual (sin permisos de administrador) en `%LOCALAPPDATA%\Programs\RemotoZAS`; permite elegir instalar para todos los usuarios o cambiar la carpeta. Crea accesos directos en el escritorio y el menú Inicio |
+| `dist/RemotoZAS-Portable-<versión>.exe` | Un solo ejecutable que no se instala (arranca algo más lento porque se descomprime en cada uso) |
+
+- **Servidor por defecto del instalador**: la app instalada usa `ws://localhost:8080` salvo que se compile con la URL de tu servidor, que quedará como valor por defecto en todos los equipos:
+
+  ```powershell
+  $env:REMOTOZAS_BUILD_SIGNALING_URL="wss://señal.tudominio.com"; npm run dist
+  ```
+
+  Cada usuario puede cambiarla luego en *Ajustes*; la variable `REMOTOZAS_SIGNALING_URL` sigue teniendo prioridad.
+- **Bandeja del sistema y segundo plano**: al cerrar la ventana, RemotoZAS sigue disponible en la bandeja (con el ID en el menú). Se sale del todo con *Salir* en el icono de la bandeja. Si empieza una sesión con la ventana oculta, la ventana aparece para que quien esté delante lo vea.
+- **Iniciar con Windows**: en *Ajustes → Inicio y segundo plano* (solo en la app instalada). Arranca oculta en la bandeja. Junto con el acceso desatendido permite conectarse a un equipo sin nadie delante, siempre que haya una sesión de Windows iniciada.
+- **Desinstalación**: quita la app, los accesos directos y el inicio automático, pero **conserva** `%APPDATA%\RemotoZAS\config.json` (ID del puesto y contraseña desatendida), de modo que al reinstalar el equipo mantiene su ID.
+- **Icono**: `npm run icons` regenera `build/icon.ico`, `build/icon.png` y `resources/icon.png` desde `scripts/make-icon.mjs`.
+- **Sin firma de código**: Windows SmartScreen mostrará «Windows protegió su PC» la primera vez (*Más información → Ejecutar de todas formas*). Para evitarlo hace falta un certificado de firma de código.
+- **Módulo nativo**: el motor de control (`libnut`) se extrae fuera del `app.asar` (`asarUnpack`), porque Windows no puede cargar un `.node` desde dentro del archivo.
+
+---
+
 ## Uso entre dos equipos de la red
 
 1. En el equipo que hará de servidor (puede ser uno de los dos):
@@ -163,6 +191,7 @@ Para conectar equipos **a través de Internet** se usan los servidores STUN púb
 | `REMOTOZAS_SIGNALING_URL` | app | URL `ws://` o `wss://` del servidor (por defecto `ws://localhost:8080`) |
 | `REMOTOZAS_INPUT_BACKEND` | app | `nut-js`, `robotjs` o `none` (fuerza el motor de control) |
 | `REMOTOZAS_CAPTURER` | app (Windows) | `wgc` reactiva Windows Graphics Capture (ver más abajo) |
+| `REMOTOZAS_BUILD_SIGNALING_URL` | compilación | URL de señalización por defecto grabada en el instalador (`npm run dist`) |
 | `REMOTOZAS_DOWNLOAD_DIR` | app | Carpeta donde se guardan los archivos recibidos (por defecto `Descargas\RemotoZAS`) |
 | `PORT` / `HOST` | servidor | Puerto (8080) e interfaz (`0.0.0.0`) de escucha |
 | `REQUEST_TIMEOUT_MS` | servidor | Caducidad de una solicitud sin respuesta (30000) |

@@ -18,6 +18,8 @@ export interface AppConfig {
   /** URL de señalización elegida por el usuario (null = valor por defecto). */
   signalingUrl: string | null
   unattended: UnattendedSettings
+  /** Al cerrar la ventana, seguir en la bandeja del sistema. */
+  closeToTray: boolean
 }
 
 const DEFAULT_UNATTENDED: UnattendedSettings = { enabled: false, allowControl: true, passwordHash: null }
@@ -82,7 +84,8 @@ export class ConfigStore {
       id: typeof raw.id === 'string' && isValidPeerId(raw.id) ? raw.id : generatePeerId(),
       deviceName: storedName ? storedName.slice(0, MAX_DEVICE_NAME) : defaults.deviceName.slice(0, MAX_DEVICE_NAME),
       signalingUrl: isValidSignalingUrl(raw.signalingUrl) ? raw.signalingUrl : null,
-      unattended: parseUnattended(raw.unattended)
+      unattended: parseUnattended(raw.unattended),
+      closeToTray: raw.closeToTray !== false
     }
 
     const store = new ConfigStore(file, data)
@@ -90,7 +93,8 @@ export class ConfigStore {
       raw.id !== data.id ||
       raw.deviceName !== data.deviceName ||
       (raw.signalingUrl ?? null) !== data.signalingUrl ||
-      JSON.stringify(raw.unattended ?? null) !== JSON.stringify(data.unattended)
+      JSON.stringify(raw.unattended ?? null) !== JSON.stringify(data.unattended) ||
+      raw.closeToTray !== data.closeToTray
     if (changed) {
       if (raw.id !== data.id) log.info(`Nuevo ID de puesto generado: ${data.id}`)
       await store.save()

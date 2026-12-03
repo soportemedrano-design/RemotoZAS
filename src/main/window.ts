@@ -1,8 +1,9 @@
 import { join } from 'node:path'
 import { app, BrowserWindow, shell } from 'electron'
 import { IPC } from '@shared/ipc'
+import { appIcon } from './tray'
 
-export function createMainWindow(title: string): BrowserWindow {
+export function createMainWindow(title: string, show = true): BrowserWindow {
   const win = new BrowserWindow({
     width: 1100,
     height: 700,
@@ -10,6 +11,7 @@ export function createMainWindow(title: string): BrowserWindow {
     minHeight: 600,
     show: false,
     title,
+    icon: appIcon(),
     backgroundColor: '#16181d',
     autoHideMenuBar: true,
     webPreferences: {
@@ -18,11 +20,13 @@ export function createMainWindow(title: string): BrowserWindow {
       nodeIntegration: false,
       sandbox: true,
       webSecurity: true,
-      spellcheck: false
+      spellcheck: false,
+      // La sesión debe seguir viva con la ventana oculta en la bandeja.
+      backgroundThrottling: false
     }
   })
 
-  win.once('ready-to-show', () => win.show())
+  if (show) win.once('ready-to-show', () => win.show())
   win.on('focus', () => win.flashFrame(false))
   // Mantener nuestro título (con el perfil) aunque el HTML defina <title>.
   win.on('page-title-updated', (event) => event.preventDefault())

@@ -9,7 +9,14 @@ import {
 } from 'electron'
 import { MAX_CLIPBOARD_TEXT, MAX_PASSWORD_LENGTH } from '@shared/channel'
 import { parseRemoteInputEvent } from '@shared/input'
-import { IPC, type AppInfo, type HostSessionState, type Identity, type UnattendedConfig } from '@shared/ipc'
+import {
+  IPC,
+  type AppInfo,
+  type HostSessionState,
+  type Identity,
+  type StartupSettings,
+  type UnattendedConfig
+} from '@shared/ipc'
 import { formatPeerId, isValidPeerId } from '@shared/signaling'
 import type { ClipboardWatcher } from './clipboard-watch'
 import { isValidSignalingUrl, type ConfigStore } from './config-store'
@@ -29,6 +36,8 @@ export interface IpcDependencies {
   clipboardWatcher: ClipboardWatcher
   files: FileReceiver
   profile: string | null
+  getStartup(): StartupSettings
+  setStartup(settings: { openAtLogin: boolean; closeToTray: boolean }): Promise<StartupSettings>
   /** URL de señalización efectiva (variable de entorno > configuración > por defecto). */
   resolveSignalingUrl(): string
 }
@@ -84,8 +93,18 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
     platform: process.platform,
     electron: process.versions.electron,
     profile: deps.profile,
-    deviceName: config.get().deviceName
+    deviceName: config.get().deviceName,
+    packaged: app.isPackaged
   }))
+
+  handle(IPC.appGetStartup, () => deps.getStartup())
+
+  handle(IPC.appSetStartup, (_event, value) => {
+    if (typeof value !== 'object' || value === null) throw new Error('Ajustes inválidos')
+    const v = value as Record<string, unknown>
+    if (typeof v.openAtLogin !== 'boolean' || typeof v.closeToTray !== 'boolean') throw new Error('Ajustes inválidos')
+    return deps.setStartup({ openAtLogin: v.openAtLogin, closeToTray: v.closeToTray })
+  })
 
   handle(IPC.identityGet, (): Identity => {
     const { id } = config.get()
@@ -115,6 +134,11 @@ export function registerIpcHandlers(deps: IpcDependencies): void {
     const state = parseHostSession(value)
     if (state === undefined) throw new Error('Estado de sesión inválido')
     remote.setSession(state)
+    if (state !== null) {
+      // Una sesión nunca transcurre oculta: si la ventana está en la bandeja, se muestra sin robar el foco.
+      const win = deps.getWindow()
+      if (win && !win.isVisible()) win.showInactive()
+    }
     if (state === null) {
       clipboardWatcher.setWatching(false)
       await files.cancelAll()
